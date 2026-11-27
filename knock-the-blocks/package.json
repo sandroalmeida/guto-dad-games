@@ -1,0 +1,20 @@
+{
+  "name": "knock-the-blocks",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "vite --host 127.0.0.1 --port 4180",
+    "build": "vite build --base ./",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "three": "0.180.0",
+    "cannon-es": "0.20.0",
+    "@fontsource/barlow-condensed": "5.2.8",
+    "@fontsource/dm-sans": "5.2.8"
+  },
+  "devDependencies": {
+    "vite": "6.4.6"
+  }
+}
