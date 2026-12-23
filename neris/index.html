@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#02121f" />
+    <title>Neris · Echoes Below</title>
+    <link rel="icon" href="./mark.svg" type="image/svg+xml" />
+    <link rel="preload" as="image" href="./neris.webp" />
+  </head>
+  <body>
+    <canvas id="ocean" aria-label="Ocean of Neris" tabindex="-1"></canvas>
+    <main id="home">
+      <div id="cover"></div>
+      <canvas id="specks"></canvas>
+      <section id="menu">
+        <h1 aria-label="Neris, Echoes Below">
+          <svg class="wordmark" viewBox="0 0 590 94" fill="currentColor" aria-hidden="true">
+            <path d="M0 92V2H23L100 66V2H122V92H99L22 28V92Z" />
+            <path d="M153 2H258L244 20H153ZM153 38H241L229 55H176V74H258L244 92H153Z" />
+            <path
+              d="M282 2H370Q402 2 402 31Q402 55 376 60L410 92H379L332 44H368Q379 44 379 32Q379 20 368 20H305V92H282Z"
+            />
+            <path d="M433 2H456V92H433Z" />
+            <path
+              d="M588 2L575 20H515Q505 20 505 29Q505 38 516 38H558Q590 38 590 64Q590 92 558 92H478L492 74H557Q567 74 567 65Q567 56 556 56H514Q482 56 482 30Q482 2 514 2Z"
+            />
+          </svg>
+          <span class="subtitle">Echoes Below</span>
+        </h1>
+        <nav class="actions" aria-label="Main menu">
+          <button class="primary" data-action="begin">
+            <i data-icon="play"></i><span id="beginText">Begin Dive</span><i data-icon="next"></i>
+          </button>
+          <button data-action="atlas"><i data-icon="atlas"></i>Dive Atlas</button>
+          <button data-action="log"><i data-icon="book"></i>Field Log</button>
+          <button data-action="controls"><i data-icon="gamepad"></i>Controls</button>
+          <button data-action="settings"><i data-icon="settings"></i>Settings</button>
+        </nav>
+      </section>
+      <div id="homeProgress">
+        <i data-icon="planet"></i><span><small id="homeStage"></small><b id="homeName"></b></span>
+      </div>
+    </main>
+    <aside id="tools">
+      <button data-action="sound" aria-label="Toggle audio" title="Toggle audio">
+        <i id="soundIcon" data-icon="sound"></i>
+      </button>
+      <button data-action="fullscreen" aria-label="Toggle fullscreen" title="Fullscreen">
+        <i data-icon="expand"></i>
+      </button>
+    </aside>
+    <section id="hud" hidden>
+      <div id="cockpit" hidden></div>
+      <header id="mission">
+        <small id="number"></small>
+        <h2 id="location"></h2>
+        <div id="steps"></div>
+      </header>
+      <div id="heading">
+        <span id="degree"></span>
+        <div id="ticks"></div>
+      </div>
+      <div class="quick">
+        <button data-action="atlas" aria-label="Dive Atlas" title="Dive Atlas (M)">
+          <i data-icon="atlas"></i>
+        </button>
+        <button data-action="log" aria-label="Field Log" title="Field Log (L)">
+          <i data-icon="book"></i>
+        </button>
+        <button data-action="pause" aria-label="Pause" title="Pause (Esc)"><i data-icon="pause"></i></button>
+      </div>
+      <div id="sight"></div>
+      <div id="guide"><i data-icon="chevron"></i><span></span></div>
+      <div id="signals"></div>
+      <div id="scanner" hidden>
+        <small><i data-icon="scan"></i><span id="scanType"></span><b id="range"></b></small>
+        <h3 id="identity"></h3>
+        <div id="stats"></div>
+        <p id="description"></p>
+      </div>
+      <p id="notice" role="status"></p>
+      <div id="warning"></div>
+      <footer>
+        <div id="meters">
+          <div><small>Depth</small><span id="depth"></span> m</div>
+          <div><small>Speed</small><span id="speed"></span> m/s</div>
+        </div>
+        <div id="help">
+          <button data-action="view" title="Switch view">
+            <i data-icon="view"></i><kbd>V</kbd><span id="viewLabel"></span>
+          </button>
+          <button data-action="ping" title="Ping sonar">
+            <i data-icon="sonar"></i><kbd>E</kbd><span>Sonar</span>
+          </button>
+          <button data-action="auto" title="Follow ring">
+            <i data-icon="pilot"></i><kbd>R</kbd><span>Autopilot</span>
+          </button>
+          <button data-action="lamp" title="Headlamp">
+            <i data-icon="lamp"></i><kbd>F</kbd><span>Lamp</span>
+          </button>
+        </div>
+      </footer>
+      <div id="touch">
+        <div id="stick"><div></div></div>
+        <button data-move="rise" aria-label="Rise">↑</button
+        ><button data-move="dive" aria-label="Dive">↓</button>
+      </div>
+    </section>
+    <div id="veil" hidden>
+      <section id="panel" role="dialog" aria-modal="true" aria-labelledby="panelTitle"></section>
+    </div>
+    <div id="transition" hidden>
+      <div class="spinner"></div>
+      <small></small>
+      <h2></h2>
+      <p></p>
+    </div>
+    <div id="flash"></div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
