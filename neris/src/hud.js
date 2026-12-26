@@ -1,6 +1,5 @@
 import { Vector3 } from 'three'
 import { views, pad, clamp } from './ocean.js'
-import { cockpit } from './cockpit.js'
 
 export const $ = (id) => document.getElementById(id)
 const put = (id, value) => {
@@ -13,7 +12,6 @@ export function notice(dive, text, duration = 3) {
   put('notice', text)
 }
 export function instruments(dive) {
-  $('cockpit').innerHTML ||= cockpit()
   $('cockpit').hidden = dive.view !== 1
   $('hud').classList.toggle('open-view', dive.view === 2)
   $('hud').classList.toggle('inside', dive.view === 1)
@@ -47,14 +45,6 @@ function guide(dive) {
   el.firstElementChild.style.transform = 'rotate(' + r + 'rad)'
   const label = (dive.pin ? 'Signal · ' : '') + d + ' m'
   if (el.lastElementChild.textContent !== label) el.lastElementChild.textContent = label
-  if (dive.view === 1) {
-    const bearing = Math.atan2(target.x - dive.pos.x, dive.pos.z - target.z) + dive.yaw
-    const q = Math.min(d * 0.4, 63)
-    $('blip').setAttribute('cx', q * Math.sin(bearing))
-    $('blip').setAttribute('cy', -q * Math.cos(bearing))
-    put('readLeft', dive.depth + ' M')
-    put('readRight', d + ' M')
-  }
   dive.life.sites.forEach((site, i) => {
     const m = $('signals').children[i]
     if (dive.time - dive.lastPing > 8 || dive.pin === site) {
