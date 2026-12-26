@@ -3,6 +3,15 @@ import { kora, atlas, relay } from './relics/wrecks.js'
 import { drift, pilgrim } from './relics/bones.js'
 import { choir, lens, garden, vault, crown } from './relics/ruins.js'
 
+const profiles = {
+  kora: 'hull',
+  atlas: 'hull',
+  relay: 'hull',
+  pilgrim: 'bone',
+  drift: 'skin',
+  garden: 'coral',
+}
+
 const designs = { kora, atlas, relay, pilgrim, drift, choir, lens, garden, vault, crown }
 
 export const relics = [
@@ -79,7 +88,7 @@ export const relics = [
 ].map(([id, name, length, focusY, description]) => ({ id, name, length, focusY, description }))
 
 export function createRelic(id, seed = 1) {
-  const f = foundry(seed)
+  const f = foundry(seed, profiles[id])
   designs[id](f)
   return f.finish()
 }
