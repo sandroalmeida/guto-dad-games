@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { RADIUS, CEILING, stages, layout, spawn, seabed, throughRing, clamp } from './ocean.js'
 import { createPassage } from './passage.js'
-import { portal, submarine } from './machines.js'
+import { portal } from './machines.js'
+import { submarine } from './vessel.js'
 import { plankton } from './water.js'
 import { geology } from './geology.js'
 import { createFlora } from './flora.js'
@@ -15,6 +16,33 @@ const forward = vec(),
   target = vec(),
   drive = vec()
 const up = new T.Vector3(0, 1, 0)
+const arm = vec(),
+  aimPoint = vec(),
+  cameraGoal = vec()
+
+// Trace the chase camera arm through the same solids as the pilot. Pull
+// inward immediately on impact and extend slowly when the obstruction passes.
+function clearance(start, end, solids) {
+  arm.subVectors(end, start)
+  let limit = 1
+  for (const b of solids) {
+    const r = b.r + 0.67,
+      h = b.h + 0.67
+    const x = start.x - b.x,
+      y = start.y - b.y,
+      z = start.z - b.z
+    if (Math.abs(x) > r + 16 || Math.abs(y) > h + 16 || Math.abs(z) > r + 16) continue
+    const rr = 1 / (r * r),
+      hh = 1 / (h * h)
+    const a = (arm.x ** 2 + arm.z ** 2) * rr + arm.y ** 2 * hh
+    const half = (x * arm.x + z * arm.z) * rr + y * arm.y * hh
+    if (half >= 0) continue
+    const c = (x * x + z * z) * rr + y * y * hh - 1
+    const delta = half * half - a * c
+    if (delta > 0) limit = Math.max(0, Math.min(limit, (-half - Math.sqrt(delta)) / a))
+  }
+  return limit
+}
 
 export class Dive {
   constructor(save, view) {
@@ -23,14 +51,20 @@ export class Dive {
     const stage = (this.stage = stages[save.stage])
     const scene = (this.scene = new T.Scene())
     scene.background = new T.Color(stage.water)
-    scene.fog = new T.FogExp2(stage.water, 0.0108)
+    scene.fog = new T.FogExp2(stage.water, 0.003)
     scene.userData.sky = stage.sky
+    scene.userData.stage = stage.index
     scene.userData.sunlight = [1, 0.85, 0.66, 0.38, 0.46, 0.44, 0.9, 0.28, 0.115, 0.88][stage.index]
-    const camera = (this.camera = new T.PerspectiveCamera(66, 1, 0.12, 800))
-    const sun = new T.DirectionalLight(0xd6f8ff, 2.2)
-    sun.position.set(32, 80, -35)
-    const lamp = (this.lamp = new T.SpotLight(0xfff2c7, 1300, 83, 0.51, 0.62, 1.47))
-    scene.add(new T.HemisphereLight(0xc5f7ff, 0x759cbc, 1.8), sun, lamp, lamp.target)
+    this.camera = new T.PerspectiveCamera(66, 1, 0.12, 800)
+    const sun = new T.DirectionalLight(0xb2edff, 0.46 + scene.userData.sunlight * 2.32)
+    sun.position.set(34, 83, -32)
+    const lamp = (this.lamp = new T.SpotLight(0xffe4b0, 240, 70, 0.47, 0.82, 1.42))
+    scene.add(
+      new T.HemisphereLight(0x99daef, 0x345877, 0.68 + scene.userData.sunlight * 0.68),
+      sun,
+      lamp,
+      lamp.target,
+    )
     const basin = layout(stage)
     this.gates = basin.gates
     this.portals = this.gates.map(portal)
@@ -68,6 +102,13 @@ export class Dive {
     this.sub = submarine()
     for (const item of [this.sub, this.dust, this.rocks, this.flora, this.passage, ...this.portals])
       scene.add(item.object)
+    for (const item of [this.rocks, this.passage, ...this.life.sites]) {
+      item.object.traverse((m) => {
+        if (m.isMesh && !m.material.transparent && !m.userData.skipShadow) m.layers.enable(2)
+      })
+    }
+    scene.userData.lamp = lamp
+    scene.userData.dust = this.dust.object
     this.pos = vec()
     this.vel = vec()
     this.time = 0
@@ -94,6 +135,8 @@ export class Dive {
     const [x, y, z, yaw, pitch] = pose || [spawn.x, spawn.y, spawn.z, 0, 0]
     this.pos.set(x, y, z)
     this.vel.set(0, 0, 0)
+    this.boom = 1
+    this.lastYaw = yaw
     this.yaw = yaw
     this.pitch = pitch
     this.auto = false
@@ -184,30 +227,51 @@ export class Dive {
       this.auto = false
       this.blocked = true
     }
+    this.scene.userData.gate = gate
+    this.scene.userData.exit = this.index === 2
     const crossing = throughRing(last, pos, gate) || (this.auto && pos.distanceTo(gate) < 0.35)
     if (crossing) this.auto = false
     camera.position.copy(pos)
     camera.position.y += Math.sin(time * 1.34) * 0.067
     sub.object.visible = this.view === 0
-    this.bank += (turn * -0.15 - vel.dot(right) * 0.007 - this.bank) * (1 - Math.exp(-dt * 4))
+    const yawSpeed = clamp((this.yaw - this.lastYaw) / Math.max(dt, 0.01), -2, 2)
+    this.lastYaw = this.yaw
+    this.bank += (yawSpeed * 0.091 - vel.dot(right) * 0.007 - this.bank) * (1 - Math.exp(-dt * 4))
     if (sub.object.visible) {
       sub.object.position.copy(camera.position)
       sub.object.quaternion.copy(camera.quaternion)
       sub.object.rotateZ(this.bank + Math.sin(time * 1.15) * 0.026)
-      sub.update(time, vel.length())
-      camera.translateZ(8.9)
-      camera.translateY(2.47)
+      sub.update(time, vel)
+      const factor = clamp((camera.aspect - 0.42) / 0.9, 0.15, 1)
+      const speed = clamp(vel.length() / 27, 0, 1)
+      const offset = (4.16 - 1.59 * speed) * factor
+      camera.translateZ(9.26 + speed * 0.73 + (1 - factor) * 3.5)
+      camera.translateX(offset)
+      camera.translateY(3.54 + speed * 0.38)
+      camera.rotateY(0.054 * offset)
+      camera.rotateX(-0.067)
+      camera.rotateZ(this.bank * 0.077)
       camera.position.y = Math.max(
         camera.position.y,
         this.bed.height(camera.position.x, camera.position.z) + 1,
       )
+      const allowed = clearance(pos, camera.position, this.obstacles)
+      this.boom = Math.min(allowed, 1 - (1 - this.boom) * Math.exp(-dt * 3.4))
+      if (this.boom < 1) {
+        cameraGoal.copy(camera.position)
+        camera.position.lerpVectors(pos, cameraGoal, this.boom)
+        aimPoint.copy(pos).addScaledVector(forward, 24)
+        camera.lookAt(aimPoint)
+        if (this.boom < 0.41) sub.object.visible = false
+      }
     }
-    this.lamp.position.copy(pos).addScaledVector(forward, 1.65)
+    this.scene.userData.external = sub.object.visible
+    this.lamp.position.copy(pos).addScaledVector(forward, 2.48)
     this.lamp.target.position.copy(pos).addScaledVector(forward, 25)
-    this.lamp.target.position.y -= 3
+    this.lamp.target.position.y -= 0.98
     camera.updateMatrixWorld()
     this.flora.update(time, camera)
-    this.rocks.update(time)
+    this.rocks.update(time, camera)
     this.dust.update(time)
     this.passage.update(time, this.index === 2, pos)
     this.portals.forEach((p, i) => p.update(time, this.index, p.object.position.distanceTo(pos)))
@@ -234,7 +298,7 @@ export class Dive {
     })
     for (const mat of materials) {
       mat.userData.strata?.dispose()
-      for (const val of Object.values(mat)) if (val?.isTexture) val.dispose()
+      for (const val of Object.values(mat)) if (val?.isTexture && !val.userData.shared) val.dispose()
       mat.dispose()
     }
     for (const geo of geometry) geo.dispose()
