@@ -44,7 +44,15 @@ function outcrops(rocks) {
 
 export function populate(scene, stage, bed, layout, obstacles, rocks) {
   const rand = random(stage.seed * 33)
-  const shelf = outcrops(rocks.filter((b) => b.h > 0 && b.h > b.r * 0.85))
+  const exit = new T.Vector3().copy(layout.gates[2])
+  const axis = new T.Vector3().subVectors(layout.gates[1], exit).normalize()
+  const tunnel = []
+  // Reserve the passage and landing aprons even while the field is open.
+  // Large gliders need room for the whole tail, not just their centre.
+  for (let d = -3; d <= 132; d += 15) {
+    const p = exit.clone().addScaledVector(axis, d)
+    tunnel.push({ x: p.x, z: p.z, y: p.y, r: 43, h: 42 })
+  }
   const animals = [],
     sites = []
   function group(id, x, y, z, angle = rand() * tau, hero = false) {
@@ -58,7 +66,7 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
     }
     const count = school ? 13 + Math.floor(rand() * 12) : size <= 9 ? 2 + Math.floor(rand() * 3) : 1
     const radius = hero ? 44 : 12 + rand() * 23 + size * 0.7
-    const speed = hero ? 3.4 : entry.behavior.toLowerCase().includes('drift') ? 0.65 : 2 + rand() * 3
+    const speed = hero ? 2.65 : entry.behavior.toLowerCase().includes('drift') ? 0.65 : 2 + rand() * 3
     for (let j = 0; j < count; j++) {
       const unit = createAnimal(id)
       const scale = hero ? 1 : 0.68 + rand() * 0.51
@@ -73,6 +81,7 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
       animals.push({
         ...unit,
         entry,
+        hero,
         anchor,
         angle: angle + (spread * (rand() - 0.5)) / radius,
         phase: rand() * tau,
@@ -86,9 +95,10 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
     }
   }
   const ids = stage.animals
-  group(ids[0], -15, 47, 385, 1.02, true)
-  group(ids[1], 23, 32, 386, -1.4)
-  group(ids[2], -25, 31, 383, 0.25)
+  const direction = stage.index === 0 ? -1 : 1
+  group(ids[0], -15 * direction, 49, 383, 1.07 * direction, true)
+  group(ids[1], 23 * direction, 32, 386, -1.4 * direction)
+  group(ids[2], -25 * direction, 31, 383, 0.25 * direction)
   group(ids[3], 8, 30, 401, -1.13)
   group(ids[4], -16, 41, 369, 1.45)
   group(ids[5], 23, 50, 356, -0.68)
@@ -121,6 +131,38 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
     pos.y += entry.focusY || 16
     sites.push({ ...unit, entry, pos, scale: 1 })
   }
+  // Cross-currents carry schools over the longer open-water stretches.
+  // Use the same animals as the rest of this basin so each can be scanned.
+  // Place them after the landmarks to preserve existing site seeds.
+  const forage = ids.filter((id) => entries['animal-' + id].length <= 3)
+  if (forage.length) {
+    group(forage[forage.length - 1], -21, 59, 376, 1.66)
+    for (let i = 1; i < layout.gates.length; i++) {
+      const a = new T.Vector3().copy(layout.gates[i - 1])
+      const b = new T.Vector3().copy(layout.gates[i])
+      const span = a.distanceTo(b) - (i === 2 ? 148 : 42)
+      const heading = new T.Vector3().subVectors(b, a).normalize()
+      const lateral = new T.Vector3(-heading.z, 0, heading.x)
+      for (let x = 55; x < span; x += 75 + rand() * 62) {
+        const side = rand() < 0.5 ? 1 : -1
+        const c = a
+          .clone()
+          .addScaledVector(heading, x)
+          .addScaledVector(lateral, side * (8 + rand() * 17))
+        const theta = Math.atan2(lateral.x, lateral.z) + (side > 0 ? Math.PI : 0)
+        group(
+          forage[Math.floor(rand() * forage.length)],
+          c.x,
+          c.y + rand() * 28 - 11,
+          c.z,
+          theta + rand() * 0.66 - 0.33,
+        )
+      }
+    }
+  }
+  const shelf = outcrops([...rocks, ...obstacles.slice(rocks.length), ...tunnel])
+  const keel = new T.Vector3(),
+    lateral = new T.Vector3()
   function update(time, dt, player, direction, pulseAge) {
     let best = null,
       score = Infinity,
@@ -152,10 +194,27 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
         size = entry.length * u.scale
       goal.set(
         anchor.x - radius * Math.cos(a),
-        anchor.y + Math.sin(time * 0.58 + phase) * 2.7,
+        anchor.y + Math.sin(time * 0.36 + phase) * 1.53,
         anchor.z + radius * Math.sin(a),
       )
       tangent.set(Math.sin(a), 0.1 * Math.cos(time * 0.58 + phase), Math.cos(a))
+      // Neighbours share a turning current but fan out across its centreline.
+      const wave = time * 0.37 + anchor.z * 0.031 + anchor.x * 0.016
+      const wander = Math.sin(wave) * 2.1 + Math.cos(phase + wave * 1.4) * 0.77
+      if (!u.hero) {
+        lateral.set(Math.cos(a), 0, -Math.sin(a))
+        goal.addScaledVector(lateral, wander)
+        tangent.addScaledVector(
+          lateral,
+          (0.77 * Math.cos(wave) - 0.4 * Math.sin(phase + wave * 1.4)) / Math.max(1, speed),
+        )
+      }
+      if (u.hero && entry.id === 'aurora') {
+        // A slow dive toward the incoming sub, then a rising sweep over the ledge.
+        const dive = time * 0.18
+        goal.y = anchor.y + 1.55 - 3.45 * Math.sin(dive)
+        tangent.y = -0.21 * Math.cos(dive)
+      }
       if (!time || goal.distanceToSquared(player) > 300 * 300) {
         pos.copy(goal)
         u.alert = u.retreat = 0
@@ -189,6 +248,19 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
       // The pulse reaches a shoal after its travel time. Fish peel away in
       // different directions, then fall back into formation as the echo fades.
       if (!entry.threat && size < 10) {
+        if (dist < 17) {
+          // Split along the flanks of an approaching hull. Damping avoids
+          // oscillating between retreat and rejoining the school.
+          lateral.set(direction.z, 0, -direction.x).normalize()
+          delta.subVectors(goal, player)
+          const impact = delta.dot(lateral)
+          const separation = 1 - T.MathUtils.smoothstep(delta.length(), 3, 16)
+          const side = impact < 0 ? -1 : 1
+          lateral.multiplyScalar(side)
+          lateral.y = (delta.y < 0 ? -1 : 1) * 0.48
+          goal.addScaledVector(lateral, separation * (4 + Math.sin(phase)))
+          tangent.addScaledVector(lateral, separation * 1.73)
+        }
         const elapsed = pulseAge - dist / 84
         if (elapsed >= 0 && elapsed < 3 && dist < 85) {
           const scatter = Math.sin((elapsed * Math.PI) / 3) * (1 - dist / 85)
@@ -199,10 +271,28 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
           tangent.addScaledVector(delta, Math.cos((elapsed * Math.PI) / 3) * scatter * 4).normalize()
         }
       }
-      const floor = Math.max(bed.height(goal.x, goal.z), shelf(goal.x, goal.z, size))
+      // Sample the terrain under both ends of the body and look ahead by
+      // two seconds, so the nose pitches up before reaching an outcrop.
+      tangent.normalize()
+      let floor = Math.max(bed.height(goal.x, goal.z), shelf(goal.x, goal.z, size))
+      if (size > 6 || dist < 90) {
+        for (let i = -1; i <= 1; i += 2) {
+          const reach = i * (size * 0.43 + (i > 0 ? speed * 2.3 : 0))
+          keel.copy(goal).addScaledVector(tangent, reach)
+          const elevation = Math.max(bed.height(keel.x, keel.z), shelf(keel.x, keel.z, size))
+          floor = Math.max(floor, elevation - 0.09 * Math.abs(reach))
+        }
+      }
       goal.y = clamp(goal.y, floor + size * 0.25 + 2, 154)
       if (time && wasVisible && dt > 0) {
-        const rise = clamp(goal.y - pos.y, -dt * 7, dt * 13)
+        const rise = clamp(goal.y - pos.y, -dt * 5, dt * 12)
+        if (size < 10 && !entry.threat) {
+          delta.subVectors(goal, pos)
+          const rate = 1 - Math.exp(-dt * 5.4)
+          goal.x = pos.x + delta.x * rate
+          goal.z = pos.z + delta.z * rate
+          if (delta.lengthSq() > 0.005) tangent.lerp(delta.normalize(), 0.67).normalize()
+        }
         goal.y = pos.y + rise
         tangent.y = clamp(tangent.y + rise / (dt * 22), -0.78, 0.78)
       }
@@ -210,7 +300,9 @@ export function populate(scene, stage, bed, layout, obstacles, rocks) {
       turn.set(
         -Math.asin(clamp(tangent.y, -0.95, 0.95)),
         Math.atan2(tangent.x, tangent.z),
-        Math.sin(time * 0.46 + phase) * 0.085,
+        u.hero && entry.id === 'aurora'
+          ? 0.18 * Math.cos(time * 0.42)
+          : Math.sin(time * 0.46 + phase) * 0.085,
         'YXZ',
       )
       facing.setFromEuler(turn)
