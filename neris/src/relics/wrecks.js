@@ -1,3 +1,4 @@
+import { fan } from './colony.js'
 import { TAU, sides, light } from './geometry.js'
 
 const iron = 0x35455a,
@@ -10,6 +11,80 @@ const rust = 0xa2542b,
 const amber = light(0xff883a, 2.8),
   ice = light(0x69edff, 2.5),
   warning = light(0xff4f25, 2.3)
+
+// Breached fuel lines, braided cable bundles and climbing rails. One-metre
+// stations on the handrail give a reference for the scale of these ships.
+function rupture({ tube, rand }, x, y, z, n) {
+  for (let i = 0; i < n; i++) {
+    const u = x + rand(-0.53, 0.53),
+      depth = rand(1, 4),
+      h = rand(1.23, 6)
+    tube(
+      [carbon, rust, nickel][i % 3],
+      [
+        [u, y, z, 0.14],
+        [u - 0.55, y - 0.79, z - depth, 0.13],
+        [u + 0.31, y - 0.7 * h, z - depth * 1.5, 0.11],
+        [u + rand(0.36, 1.5), y - h, z - depth * 1.54, 0.048],
+      ],
+      5,
+      3,
+    )
+  }
+}
+function catwalk({ box, rod }, x, y, z, length) {
+  box(iron, [x, y, z], [2.17, 0.46, length])
+  const n = Math.floor(length / 1.7)
+  for (let i = 0; i <= n; i++) {
+    const a = z + length * (i / n - 0.5)
+    rod(ochre, [x, y, a], [x, y + 1.45, a], 0.075, 0.075, 5)
+    box(nickel, [x, y + 0.23, a], [2.27, 0.072, 0.24])
+  }
+  for (const h of [0.74, 1.44])
+    rod(nickel, [x, y + h, z - length * 0.5], [x, y + h, z + length * 0.5], 0.062, 0.062, 5)
+}
+function hatch({ ring, rod, box }, r) {
+  rod(carbon, [0, 0, -0.24], [0, 0, 0.2], r * 1.24, r * 1.24, 14)
+  rod(nickel, [0, 0, 0.19], [0, 0, 0.44], r, r, 14)
+  ring(ochre, [0, 0, 0.3], r * 1.05, 0.12, undefined, 14)
+  ring(rust, [0, 0, 0.61], r * 0.45, 0.055, undefined, 12, 5)
+  for (let i = 0; i < 6; i++) {
+    const a = (i * TAU) / 6
+    const u = r * Math.cos(a),
+      v = r * Math.sin(a)
+    rod(iron, [0, 0, 0.58], [u * 0.48, v * 0.48, 0.58], 0.046, 0.046, 4)
+    box(iron, [u * 0.96, v * 0.96, 0.45], [0.46, 0.16, 0.16], [0, 0, a])
+  }
+  box(warning, [0, r * 1.18, 0.26], [0.48, 0.092, 0.12])
+}
+function flotsam({ box, rand, rod, tube }) {
+  for (const s of sides) {
+    for (let j = 0; j < 35; j++) {
+      const x = s * rand(16, 45),
+        z = rand(-25, 39),
+        r = rand(0.37, 2)
+      if (j % 3)
+        box(
+          [iron, rust, nickel, shell][j % 4],
+          [x, 0.11, z],
+          [r * 2.7, r * 0.4, r * 0.95],
+          [rand(-0.3, 0.3), rand(0, TAU), rand(-0.35, 0.35)],
+        )
+      else rod(rust, [x, 0.24, z], [x + 2 * r, 0.29, z + 1.25 * r], 0.23 * r)
+    }
+    tube(
+      iron,
+      [
+        [s * 18, 0.31, 23, 0.24],
+        [s * 24, 0.23, 32, 0.23],
+        [s * 29, 0.27, 31, 0.22],
+        [s * 37, 0.2, 39, 0.21],
+      ],
+      6,
+      5,
+    )
+  }
+}
 
 // An octagonal through-hull. The dark shell is continuous and the lighter
 // armor plates are individually fitted, with gaps exposing the old frame.
@@ -29,6 +104,50 @@ function corridor(f, from, to, radius, count, paint, lamps, broken = false) {
     ]
     loft(c, profile(z1), profile(z2))
   }
+  const deck = -0.92388 * radius
+  const scale = radius / 10
+  for (const s of sides) {
+    // Low service bays, runway lights, overhead pipework, loose cables.
+    const wall = s * radius * 1.103
+    for (let j = 0; j < count; j++) {
+      const z = from + (j + 0.5) * length
+      if (broken && j === 0) continue
+      for (let k = 0; k < 3; k++) {
+        f.rod(
+          [nickel, carbon, rust][k],
+          [s * (1.9 + k * 0.7), -deck - 0.31, z - length * 0.5],
+          [s * (1.9 + k * 0.7), -deck - 0.31, z + length * 0.5],
+          0.24,
+          0.24,
+          6,
+        )
+        f.box(iron, [wall * 0.98, -1.5 + 1.33 * k, z], [0.78, 0.36, length - 0.87])
+      }
+      f.pose([wall * 0.93, 0, z], [0, (-s * Math.PI) / 2, 0], () => {
+        f.box(carbon, [0, 0, -0.06], [5.6, 4.4, 0.32])
+        f.box(nickel, [0, 0, 0.12], [5.18, 4, 0.17])
+        if (j % 2 === 0) hatch(f, 1.24)
+        else
+          for (let i = 0; i < 6; i++)
+            f.box(iron, [0, -1.41 + 0.56 * i, 0.36], [4.4, 0.29, 0.37], [0.33, 0, 0])
+        f.box(lamps, [0, 2.31, 0.27], [3, 0.18, 0.28])
+      })
+      for (let k = 0; k < 4; k++) {
+        const a = z + length * (k / 4 - 0.375)
+        f.box(
+          j % 2 ? nickel : iron,
+          [s * 2.06 * scale, deck + 0.18, a],
+          [3.99 * scale, 0.46, length * 0.25 - 0.092],
+        )
+        f.box(ochre, [s * 3.22 * scale, deck + 0.49, a], [0.19, 0.045, length * 0.21])
+      }
+      f.box(j % 3 ? lamps : rust, [s * 3.96 * scale, deck + 0.55, z], [0.17, 0.27, length - 0.92])
+      if (j % 2 === 1) rupture(f, s * 4, -deck + 0.32, z + 1.82, 3)
+    }
+    if (radius > 8) catwalk(f, s * 7.87, -3.17, from + length * 1.75, length * 1.38)
+  }
+  f.illuminate([0, 2, to - 8], radius * 1.88, lamps.hex, 1.66)
+  f.illuminate([0, -2, from + length], radius * 1.82, 0xff6026, 1.38)
   for (let i = 0; i < 8; i++) {
     for (let j = 0; j < count; j++) {
       const z = from + length * j
@@ -58,7 +177,17 @@ function corridor(f, from, to, radius, count, paint, lamps, broken = false) {
     }
     sector(carbon, i, to - 0.6, to + 0.25, radius - 0.8, 4.5)
     sector(paint, i, to + 0.2, to + 0.5, radius - 0.6, 4, 0.04)
-    sector(lamps, i, to + 0.5, to + 0.57, radius + 0.65, 0.38, 0.18)
+    sector(carbon, i, to + 0.48, to + 0.73, radius + 0.33, 1.01, 0.14)
+    sector(lamps, i, to + 0.71, to + 0.77, radius + 0.65, 0.38, 0.18)
+    for (const k of [0.1, 0.9]) {
+      const pt = corner(i + k, radius + 0.93, to + 0.42)
+      rod(nickel, pt, [pt[0], pt[1], to + 0.93], 0.32, 0.3, 6)
+      rod(carbon, [pt[0], pt[1], to + 0.91], [pt[0], pt[1], to + 0.97], 0.12, 0.12, 6)
+    }
+    if (i === 0 || i === 2) {
+      const pt = corner(i + 0.55, radius + 2.7, to + 0.51)
+      f.pose(pt, [-0.13, 0, 0.32], () => fan(f, 1.6))
+    }
   }
 }
 
@@ -71,6 +200,7 @@ function thruster(f, r, length, lamps) {
     rod(i === 1 ? ochre : nickel, [0, 0, z - 1], [0, 0, z], size, size, 16)
     obstacle(0, 0, z, size * 0.88)
   }
+  if (r > 4) f.illuminate([0, 0, -0.3], r * 1.62, lamps.hex, 1.62)
   rod(carbon, [0, 0, -3.1], [0, 0, -2.5], r, r, 16)
   ring(nickel, [0, 0, -1.3], r * 0.9, 0.77)
   ring(lamps, [0, 0, -2.2], r * 0.66, 0.22)
@@ -78,7 +208,10 @@ function thruster(f, r, length, lamps) {
   rod(lamps, [0, 0, -0.6], [0, 0, -0.46], r * 0.18)
   for (let i = 0; i < 12; i++) {
     pose([0, 0, 0], [0, 0, (i * TAU) / 12], () => {
+      box(nickel, [0, r * 0.96, -length * 0.34], [0.45, 0.27, length * 0.47], [0.072, 0, 0])
+      box(iron, [0, r * 0.96, -length * 0.33], [0.29, 0.45, length * 0.39], [0.072, 0, 0])
       box(iron, [0, r * 0.93, -2.3], [0.33 * r, 1.4, 4], [0.12, 0, 0])
+      box(ochre, [0, r * 0.94, -0.12], [r * 0.147, 0.31, 0.43])
       box(nickel, [0, r * 0.49, -2.1], [0.5, r * 0.45, 0.3], [0, 0, 0.23])
     })
   }
@@ -97,6 +230,7 @@ function struts(f, x, y, z, dz, paint) {
 
 export function kora(f) {
   const { box, plate, loft, rod, pose, obstacle, rand } = f
+  flotsam(f)
   pose([0, 14, 2], [0.043, 0, -0.074], () => {
     corridor(f, -32, 36, 10, 6, shell, ice, true)
     for (const s of sides) {
@@ -159,6 +293,12 @@ export function kora(f) {
       }
       pose([s * 21, 0, 31], [0, 0, 0], () => thruster(f, 6.3, 38, s < 0 ? ice : amber))
       pose([s * 33, -1, 26], [0, 0, 0], () => thruster(f, 3.2, 26, ice))
+      for (let i = 0; i < 6; i++) {
+        const z = 4 + i * 3.2
+        rod(ochre, [s * 14, 6, z], [s * 18, 5, z + 0.65], 0.58, 0.45, 6)
+      }
+      catwalk(f, s * 12.74, 7.3, 0, 31)
+      rupture(f, s * 19, 4, 28, 7)
       // Tall split rudders with gilded caps and vertical serial bands.
       pose([s * 21, 4, 0], [0, 0, -s * 0.24], () => {
         plate(
@@ -231,6 +371,19 @@ export function kora(f) {
       ],
       [0, 0.5, 0],
     )
+    // Broken observation blister, forward stays and a folded sensor mast.
+    for (const s of sides) {
+      rod(nickel, [s * 5, 13, 10], [1.2, 26, 6], 0.128)
+      rod(iron, [s * 3.5, 18, -6], [s * 4.5, 23, -5], 0.34, 0.1)
+      box(carbon, [s * 4.4, 22, -5], [1.09, 1.71, 3.83], [0, 0, 0.13 * s])
+      catwalk(f, s * 5.8, 14.3, -1.7, 19)
+      f.pose([s * 6, 15, 9], [0, -s * 0.18, 0], () => fan(f, 2.2))
+    }
+    f.pose([1.19, 25, 6.01], [0, 0.38, 0.24], () => {
+      rod(iron, [-3, 0, 0], [3, 0, 0], 0.17)
+      f.ring(nickel, [0, 0, 0], [3.3, 1.38], 0.18)
+      f.ring(iron, [0, 0, 0.2], [2.64, 0.87], 0.1)
+    })
     box(iron, [0, 12, 0], [12, 4, 36])
     box(shell, [0, 15, 2], [9, 4, 25])
     box(carbon, [0, 17, -3], [8, 2, 20])
@@ -262,6 +415,7 @@ export function kora(f) {
 
 export function atlas(f) {
   const { box, plate, rod, pose, obstacle, rand } = f
+  flotsam(f)
   function cargo(x, y, z) {
     const c = [rust, shell, nickel, ochre, iron][Math.floor(rand(0, 5))]
     box(c, [x, y, z], [8, 7, 12])
@@ -269,6 +423,11 @@ export function atlas(f) {
       for (let j = 0; j < 6; j++) box(iron, [x + s * 4, y, z + 1.85 * j - 4.6], [0.5, 5.8, 0.45])
       box(carbon, [x, y, z + s * 6], [6.8, 5.6, 0.2])
       box(c, [x, y, z + s * 6.15], [5.95, 4.94, 0.16])
+      for (const k of sides) {
+        rod(iron, [x + k * 1.81, y - 2.8, z + s * 6.38], [x + k * 1.81, y + 2.8, z + s * 6.38], 0.09, 0.09, 5)
+        box(ochre, [x + k * 1.46, y - 0.62, z + s * 6.5], [1.1, 0.21, 0.21])
+      }
+      box(carbon, [x, y, z + s * 6.31], [0.12, 5, 0.12])
       box(shell, [x + 1.3, y + 1.4, z + s * 6.24], [2, 0.62, 0.21])
     }
     obstacle(x, y, z - 2.6, 3.8)
@@ -280,6 +439,8 @@ export function atlas(f) {
       box(iron, [s * 16, 1, 0], [6, 17, 37])
       box(nickel, [s * 19, 1, 1], [1, 11, 32])
       pose([s * 18, 0, 28], [0, 0, 0], () => thruster(f, 5.7, 39, amber))
+      catwalk(f, s * 17, 10.8, 1.5, 29.7)
+      rupture(f, s * 17, 5, -15, 9)
       struts(f, s * 21.5, 0, -23, 8, ochre)
       box(iron, [s * 17, -10, 18], [7, 6, 15])
       box(red, [s * 17, -11, 23], [7.4, 3.5, 6])
@@ -307,6 +468,11 @@ export function atlas(f) {
       box(iron, [-10, 0, 0], [8, 7, 8])
       box(warning, [33, 2, 0], [1, 1, 3])
     })
+    for (const s of sides) {
+      rod(iron, [s * 4, 11, 7], [s * 2, 26, 7], 0.45)
+      rod(nickel, [s * 2, 27, 7], [31, 38, 7], 0.13)
+      catwalk(f, s * 5.86, 16, 7, 12)
+    }
     rod(carbon, [31, 38, 7], [31, 12, 7], 0.18)
     rod(ochre, [31, 12, 7], [31, 10, 7], 1.6, 3.8)
     rod(amber, [31, 10, 7], [31, 9.7, 7], 3.65)
@@ -349,6 +515,8 @@ export function atlas(f) {
 
 export function relay(f) {
   const { tube, rod, box, orb, ring, pose, obstacle } = f
+  flotsam(f)
+  f.illuminate([0, 20, -9], 18, ice.hex, 1.42)
   // A glassless observation dome, anchored to the floor on tripod feet.
   const flat = [Math.PI / 2, 0, 0]
   for (let j = 0; j < 8; j++) {
@@ -374,6 +542,10 @@ export function relay(f) {
       obstacle(0, 17, 14, 1.25)
       obstacle(0, 27, 9, 1.15)
       box(iron, [0, 16, 7], [3, 4, 2], [0.24, 0, 0])
+      for (let i = 0; i < 6; i++) box(i % 2 ? amber : carbon, [-1 + 0.4 * i, 17, 7.86], [0.24, 0.19, 0.17])
+      box(iron, [0, 15.33, 9.27], [3, 0.27, 3.6])
+      box(nickel, [0, 16.73, 10.56], [2.95, 2.65, 0.37], [-0.25, 0, 0])
+      rupture(f, 0, 26, 9, 2)
       box(ice, [0, 18, 7.32], [2.3, 0.53, 0.42])
     })
   }
@@ -407,6 +579,14 @@ export function relay(f) {
         if (j % 2) rod(iron, [0, 8, 4], [0, 0, 9], 0.16)
       })
     }
+    for (let j = 0; j < 16; j++) {
+      if ([1, 2, 6, 7, 13].includes(j)) continue
+      f.sheet(iron, 3, 5, (u, t) => {
+        const a = ((j + u * 0.95) * TAU) / 16,
+          r = 0.91 + 7.1 * t
+        return [r * Math.sin(a), r * Math.cos(a), 0.67 + 3.08 * t * t]
+      })
+    }
     orb(amber, [0, 0, 9], 0.87)
   })
   // Docking tube and lateral pressure tanks.
@@ -428,6 +608,9 @@ export function relay(f) {
         box(ice, [0, 0, 7.18], [3, 1.26, 0.2])
       })
     }
+    pose([x, 8, -2], [0, 0, 0], () => hatch(f, 2.36))
+    for (const k of sides) rod(nickel, [x + k * 4, 1, -3.25], [x + k * 4, 25, -3.25], 0.21)
+    for (let j = 0; j < 12; j++) box(ochre, [x + 4, 4 + 1.31 * j, -3], [1.42, 0.09, 0.29])
     rod(iron, [x, 26, -9], [x + 1, 39, -8], 0.73, 0.24)
     orb(warning, [x + 1, 39, -8], 0.55)
     for (const z of [11, 31]) {
