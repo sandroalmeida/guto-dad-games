@@ -1,4 +1,7 @@
 import * as T from 'three'
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js'
+import { mergeVertices, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
+import { surfaceMap } from './render/materials.js'
 import { random, RADIUS } from './ocean.js'
 
 // A repeating multi-octave height field for the rock and sand shaders.
@@ -33,46 +36,207 @@ function grit(seed) {
 }
 
 function stoneMaterial(stage) {
-  const mat = new T.MeshLambertMaterial({ color: stage.stone })
+  const mat = new T.MeshPhongMaterial({ color: 0xffffff, shininess: 13, specular: 0x152027 })
   mat.userData.strata = grit(stage.seed)
-  const time = { value: 0 }
-  mat.userData.clock = time
+  const texture = (name) => ({ value: surfaceMap(name) })
+  const relief = (name) => ({ value: surfaceMap(name, true) })
+  const uniforms = {
+    strata: { value: mat.userData.strata },
+    mineral: { value: new T.Color(stage.stone) },
+    rock: texture('rock_face_03'),
+    rockN: relief('rock_face_03'),
+    gravel: texture('coast_sand_rocks_02'),
+    gravelN: relief('coast_sand_rocks_02'),
+    sand: texture('sand_01'),
+    sandN: relief('sand_01'),
+  }
   mat.onBeforeCompile = (s) => {
-    s.uniforms.strata = { value: mat.userData.strata }
-    s.uniforms.tide = time
+    Object.assign(s.uniforms, uniforms)
+    const varying = 'varying vec3 bedPos,bedNormal;\n'
     s.vertexShader =
-      'varying vec3 bedPos, bedNormal;\n' +
+      varying +
       s.vertexShader.replace(
         '#include <project_vertex>',
         `
-      #include <project_vertex>
-      vec4 wp=vec4(transformed,1.);
-      #ifdef USE_INSTANCING
-        wp=instanceMatrix*wp;
-      #endif
-      bedPos=(modelMatrix*wp).xyz;
-      bedNormal=inverseTransformDirection(transformedNormal,viewMatrix);`,
+        #include <project_vertex>
+        vec4 wp=vec4(transformed,1.);
+        #ifdef USE_INSTANCING
+          wp=instanceMatrix*wp;
+        #endif
+        bedPos=(modelMatrix*wp).xyz;
+        bedNormal=inverseTransformDirection(transformedNormal,viewMatrix);`,
       )
     s.fragmentShader =
-      'varying vec3 bedPos, bedNormal; uniform sampler2D strata; uniform float tide;\n' +
+      varying +
+      `
+      uniform vec3 mineral;
+      uniform sampler2D rock,rockN,sand,sandN,gravel,gravelN,strata;
+      // Accumulate the three surface gradients in the same coordinate system.
+      // No UV seams between slabs, even on the underside of an arch.
+      vec3 triplanar(vec3 p,vec3 w,out vec3 grad){
+        vec3 c=texture2D(rock,p.zy).rgb*w.x+texture2D(rock,p.xz).rgb*w.y+texture2D(rock,p.xy).rgb*w.z;
+        vec2 x=texture2D(rockN,p.zy).xy-.5;
+        vec2 y=texture2D(rockN,p.xz).xy-.5;
+        vec2 z=texture2D(rockN,p.xy).xy-.5;
+        grad=vec3(0.,x.yx)*w.x+vec3(y.x,0.,y.y)*w.y+vec3(z,0.)*w.z;
+        return c;
+      }
+      ` +
+      s.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `
+        #include <color_fragment>
+        vec3 n=normalize(bedNormal);
+        vec3 w=n*n;
+        w*=w; w/=max(.001,w.x+w.y+w.z);
+        vec2 uv=bedPos.xz+bedPos.y*vec2(.26,-.35);
+        float drift=texture2D(strata,uv*.008).r;
+        float bank=texture2D(strata,uv*.027).r;
+        float grain=texture2D(strata,uv*.087).r;
+        float layer=bedPos.y*.53+bedPos.x*.043+bedPos.z*.027+drift*2.;
+        float bands=smoothstep(.32,.56,texture2D(strata,vec2(drift*.32,layer*.05)).r);
+        float grit=smoothstep(.27,.61,bank-.15+.17*grain+.2*drift);
+        vec3 g;
+        vec3 basalt=triplanar(bedPos*vec3(.075,.142,.075)+drift*.079,w,g);
+        vec2 stones=uv*.182;
+        vec3 debris=texture2D(gravel,stones).rgb;
+        vec3 rubble=vec3((texture2D(gravelN,stones).xy-.5),0.).xzy;
+        // Windward faces are washed clean. Coarser sediment collects in hollows.
+        float silt=smoothstep(.71,.978,n.y+(drift-.49)*.46+(grain-.43)*.24);
+        float fine=smoothstep(.55,.83,1.-grit*.75+(drift-.5)*.67);
+        vec2 beach=mat2(.8,.6,-.6,.8)*bedPos.xz*.28;
+        vec3 dust=texture2D(sand,beach).rgb;
+        float phase=bedPos.x*9.+bedPos.z*2.6+sin(bedPos.z*1.3)*.8+bank*19.+drift*16.;
+        float slope=(cos(phase)*.092+cos(phase*2.)*.043)*(1.-smoothstep(.4,2.7,fwidth(phase)));
+        vec2 dune=(texture2D(sandN,beach).xy-.5)*.73+slope*vec2(.87,-.28);
+        vec3 grad=mix(g*3.35+rubble*.38,mix(rubble*2.15,vec3(dune.x,0.,dune.y)*1.63,fine),silt);
+        grad-=n*dot(n,grad);
+        vec3 tint=sqrt(mineral)*1.28;
+        vec3 bedrock=basalt*vec3(.56,.87,1.16)*(.23+tint*1.6)*(.58+bands*.51)
+          *(.5+grit*.64)*(.38+debris.g*6.8+grain*.61);
+        vec3 detritus=debris*(vec3(.55,.66,.75)+tint*1.87);
+        vec3 sediment=dust*(vec3(.49,.62,.75)+tint*.72)*(.85+bank*.51);
+        diffuseColor.rgb=mix(bedrock,mix(detritus,sediment,fine),silt)*(.64+drift*.81);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `
+        #include <normal_fragment_maps>
+        normal=normalize(mat3(viewMatrix)*(n+grad));`,
+        )
+  }
+  return mat
+}
+
+// Stratification cuts through a mass of jointed rock. Build a closed slab
+// with shared vertices, then split only the sharpest changes of slope.
+function slab(seed, detail) {
+  const field = new ImprovedNoise()
+  const rock = mergeVertices(
+    new T.IcosahedronGeometry(1, detail).deleteAttribute('uv').deleteAttribute('normal'),
+  )
+  const p = rock.attributes.position
+  const sharp = (v) => Math.sign(v) * Math.abs(v) ** 0.74
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i)
+    const noise = (scale, v = scale) => field.noise(seed + x * scale, 7.64 + y * v, 17.83 + z * scale)
+    const joint = noise(2.4, 1.2)
+    const flake = noise(5.3, 13.8)
+    const seam = 1 - Math.abs(noise(0.66, 6.4))
+    const edge =
+      0.88 + 0.24 * joint + 0.093 * flake + 0.082 * seam - 0.18 * seam ** 8 + 0.14 * noise(1.7, 3.2)
+    const ledge = sharp(y) * 0.964 + joint * 0.12 + flake * 0.043
+    p.setXYZ(i, sharp(x) * edge + 0.055 * y, ledge, sharp(z) * edge - 0.058 * y)
+  }
+  return toCreasedNormals(rock, Math.PI * 0.26)
+}
+
+function spire(ice) {
+  // Profile is swept from the foot up the outside and back down the throat.
+  const profile = ice
+    ? [
+        [1, -0.56],
+        [0.85, -0.27],
+        [0.67, 0.31],
+        [0.62, 0.38],
+        [0.017, 0.53],
+      ]
+    : [
+        [1, -0.6],
+        [0.95, -0.38],
+        [0.68, -0.12],
+        [0.61, 0.18],
+        [0.53, 0.26],
+        [0.6, 0.31],
+        [0.41, 0.42],
+        [0.47, 0.49],
+        [0.24, 0.51],
+        [0.19, 0.45],
+        [0.14, 0.36],
+        [0, 0.34],
+      ]
+  const geo = new T.LatheGeometry(
+    profile.map((p) => new T.Vector2(...p)),
+    ice ? 7 : 18,
+  )
+  const p = geo.attributes.position
+  const colors = [],
+    noise = new ImprovedNoise()
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i)
+    const sc = ice ? 1 : 1 + noise.noise(x * 3.7, y * 6.8, z * 3.7) * 0.42
+    const dy = noise.noise(x * 1.3, 1.2, z * 1.3) * 0.047
+    p.setXYZ(i, x * sc + y * 0.22, y + dy, z * sc)
+    const v = ice ? 0.29 + (y + 0.5) * 0.65 : Math.hypot(x, z) < 0.28 ? 2.5 : 0.04
+    colors.push(v, ice ? v : 0.115 * v, ice ? v : 0.003 * v)
+  }
+  geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+  geo.computeVertexNormals()
+  return ice ? geo.toNonIndexed() : geo
+}
+
+function mineralMaterial(stage, ice) {
+  const mat = new T.MeshPhongMaterial({
+    vertexColors: true,
+    flatShading: ice,
+    color: ice ? stage.sky : 0x544346,
+    specular: ice ? 0xddfaff : 0x292320,
+    shininess: ice ? 60 : 12,
+  })
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.stone = { value: surfaceMap('rock_face_03') }
+    s.vertexShader =
+      'varying vec3 vStone;\n' +
+      s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvStone=position;')
+    s.fragmentShader =
+      'uniform sampler2D stone; varying vec3 vStone;\n' +
       s.fragmentShader.replace(
-        '#include <color_fragment>',
+        '#include <emissivemap_fragment>',
         `
-      #include <color_fragment>
-      vec2 coord=bedPos.xz+bedPos.y*vec2(.41,.73);
-      float grit=texture2D(strata,coord*.064).r;
-      float layer=texture2D(strata,coord*.013).r;
-      float silt=smoothstep(.58,.99,bedNormal.y+layer*.49-.23);
-      float bands=.87+.13*sin(bedPos.y*3.3+layer*13.+sin(bedPos.z*.49));
-      float ripple=sin(coord.x*2.9+sin(coord.y*1.9)+layer*11.);
-      vec2 caustic=bedPos.xz*.022;
-      float wave=texture2D(strata,caustic+tide*.004).r+texture2D(strata,caustic*.83-tide*.003).r;
-      float pattern=1.-smoothstep(.002,.05,abs(wave-.93));
-      diffuseColor.rgb*=mix(.34*bands,.88+.11*ripple,silt)*(.24+layer*1.45+grit*1.8);
-      diffuseColor.rgb+=silt*layer*layer*vec3(.08,.094,.09);
-      diffuseColor.rgb*=.74+pattern*max(.0,bedNormal.y)*.53;`,
+      vec2 q=vec2(vStone.x*.51+vStone.z*.59,vStone.y*2.4);
+      vec3 strata=texture2D(stone,q).rgb;
+      vec3 flecks=texture2D(stone,q*2.8+strata.xy*.11).rgb;
+      float rim=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),3.);
+      float crack=smoothstep(.19,.31,strata.r+flecks.r*.41);
+      ${
+        ice
+          ? `
+        diffuseColor.rgb*=.17+strata.r*2.32;
+        totalEmissiveRadiance+=diffuse*pow(vColor.r,4.)*(.15+.5*crack+.68*rim)+vec3(.36,.7,.8)*rim;
+      `
+          : `
+        diffuseColor.rgb=vec3(.3,.36,.41)*strata;
+        totalEmissiveRadiance+=vColor*(.64+flecks.r*5.)+vec3(1.,.092,.002)*crack*pow(flecks.r*2.,3.);
+      `
+      }`,
       )
   }
+  mat.customProgramCacheKey = () => (ice ? 'mineral' : 'chimney')
   return mat
 }
 
@@ -86,16 +250,6 @@ export function geology(stage, bed, gates) {
   for (let i = 0; i < pos.count; i++) pos.setY(i, height(pos.getX(i), pos.getZ(i)))
   grid.computeVertexNormals()
   object.add(new T.Mesh(grid, material))
-  const rock = new T.IcosahedronGeometry(1, 2),
-    p = rock.attributes.position
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i),
-      y = p.getY(i),
-      z = p.getZ(i)
-    const s = 1 + 0.13 * Math.sin(5 * x + 3 * z) * Math.sin(y * 6 + z * 3) + 0.08 * Math.cos(5 * y + z)
-    p.setXYZ(i, x * s, Math.sign(y) * Math.pow(Math.abs(y), 0.73), z * s)
-  }
-  rock.computeVertexNormals()
   const obstacles = [],
     tmp = new T.Object3D()
   const stones = [],
@@ -107,11 +261,6 @@ export function geology(stage, bed, gates) {
     tmp.rotation.set(0, yaw, tilt, 'YXZ')
     tmp.updateMatrix()
     list.push(tmp.matrix.clone())
-  }
-  function draw(list, geo, mat) {
-    const mesh = new T.InstancedMesh(geo, mat, list.length)
-    list.forEach((m, i) => mesh.setMatrixAt(i, m))
-    object.add(mesh)
   }
   function reef(x, z, r, h) {
     if (
@@ -198,25 +347,112 @@ export function geology(stage, bed, gates) {
   arch(g.x, g.y - 4, g.z, g.yaw, 39)
   arch(-320, height(-320, 305) + 14, 305, 0.6, 34)
   arch(295, height(295, -211) + 18, -211, -0.3, 41)
-  draw(stones, rock, material)
-  if (columns.length) {
-    draw(
-      columns,
-      new T.CylinderGeometry(0.64, 1, 1, 6),
-      crystal
-        ? new T.MeshPhongMaterial({
-            color: stage.sky,
-            emissive: stage.sky,
-            emissiveIntensity: 0.12,
-            flatShading: true,
-          })
-        : material,
-    )
-    draw(
-      seams,
-      new T.CylinderGeometry(1, 1, 1, 6),
-      new T.MeshBasicMaterial({ color: lava ? 0xff5b14 : 0xbbfaff }),
-    )
+  const sets = [[], [], [], [], []],
+    shingle = []
+  const scatter = random(stage.seed + 114)
+  for (const matrix of stones) {
+    const e = matrix.elements,
+      r = Math.hypot(e[0], e[1], e[2])
+    const k = r > 4 ? Math.floor(scatter() * 3) : 3 + Math.floor(scatter() * 2)
+    sets[k].push(matrix)
+    if (r > 4 && scatter() < 0.7) continue
+    const phi = scatter() * 6.28
+    for (let i = 0; i < 10; i++) {
+      const d = r * (1.2 + scatter() * 1.6),
+        angle = phi + (scatter() - 0.5) * 2.4
+      const x = e[12] + Math.cos(angle) * d,
+        z = e[14] + Math.sin(angle) * d
+      const w = 0.06 + scatter() ** 3 * 0.63
+      add(
+        shingle,
+        x,
+        height(x, z),
+        z,
+        w,
+        w * (0.42 + scatter() * 0.4),
+        w * 0.77,
+        scatter() - 0.5,
+        scatter() * 6,
+      )
+    }
   }
-  return { object, obstacles, update: (t) => (material.userData.clock.value = t) }
+  // Keep one draw per shape. The full placement list is available at creation
+  // for rooting colonies. Stream only the local neighbourhood to the GPU.
+  const batches = []
+  function draw(list, geo, mat, far, noGrowth = false) {
+    const mesh = new T.InstancedMesh(geo, mat, list.length)
+    list.forEach((m, i) => mesh.setMatrixAt(i, m))
+    mesh.userData.skipGrowth = noGrowth
+    mesh.userData.skipShadow = far < 180
+    mesh.frustumCulled = false
+    mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    object.add(mesh)
+    batches.push({ mesh, list, far })
+  }
+  sets.forEach((list, i) =>
+    draw(list, slab(stage.index + i * 21.61, i < 3 ? 10 : 3), material, i < 3 ? 356 : 198),
+  )
+  draw(shingle, slab(45, 1), material, 80, true)
+  let heat
+  if (columns.length) {
+    draw(columns, spire(crystal), mineralMaterial(stage, crystal), 340, true)
+    if (lava) {
+      heat = plumes(seams)
+      object.add(heat)
+    }
+  }
+  const previous = new T.Vector3(Infinity, 0, 0)
+  function update(t, camera) {
+    if (heat) heat.material.uniforms.time.value = t
+    if (previous.distanceToSquared(camera.position) < 8 * 8) return
+    previous.copy(camera.position)
+    for (const { mesh, list, far } of batches) {
+      let count = 0
+      for (const m of list) {
+        const e = m.elements
+        if ((e[12] - previous.x) ** 2 + (e[14] - previous.z) ** 2 < far * far) mesh.setMatrixAt(count++, m)
+      }
+      mesh.count = count
+      mesh.instanceMatrix.clearUpdateRanges()
+      if (count) mesh.instanceMatrix.addUpdateRange(0, count * 16)
+      mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+  return { object, obstacles, update }
+}
+
+function plumes(mouths) {
+  const points = []
+  for (const m of mouths) {
+    const p = new T.Vector3(0.14, 0, 0).applyMatrix4(m)
+    for (let i = 0; i < 21; i++) points.push(p.x, p.y, p.z)
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(points, 3))
+  const mat = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { time: { value: 0 } },
+    vertexShader: `
+      uniform float time;varying float a;
+      void main(){
+        float seed=float(gl_VertexID)*17.319;
+        a=fract(time*.13+sin(seed)*873.);
+        vec3 p=position+vec3(sin(seed+time*.51),0.,cos(seed+time*.42))*(.26+a*1.6);
+        p.y+=a*15.;p.x+=a*a*5.;
+        vec4 eye=modelViewMatrix*vec4(p,1.);
+        gl_Position=projectionMatrix*eye;
+        gl_PointSize=clamp((810.+3000.*a)/-eye.z,1.,112.);
+        if(-eye.z>162.)gl_Position=vec4(2.);
+      }`,
+    fragmentShader: `
+      varying float a;
+      void main(){
+        float q=1.-smoothstep(.12,.5,length(gl_PointCoord-.5));
+        gl_FragColor=vec4(mix(vec3(1.8,.15,.004),vec3(.013,.006,.005),smoothstep(0.,.19,a)),q*(1.-a)*.37);
+      }`,
+  })
+  const jet = new T.Points(g, mat)
+  jet.frustumCulled = false
+  return jet
 }
