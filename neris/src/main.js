@@ -1,3 +1,4 @@
+import { materialsReady } from './render/materials.js'
 import '@fontsource-variable/space-grotesk'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './styles.css'
@@ -146,9 +147,10 @@ async function launch(index) {
     if (save.stage !== index) save.pose = null
     save.stage = index
     dive = new Dive(save, config.view)
+    await materialsReady()
     resize()
     instruments(dive)
-    renderer.draw(dive.scene, dive.camera, 0, 0, config.exposure)
+    renderer.draw(dive.scene, dive.camera, 0, 0, config.exposure, dive)
     save.started = true
     persist()
     if (first)
@@ -298,7 +300,7 @@ function tick(now) {
   if (Math.floor(dive.time / 26) > Math.floor((dive.time - dt) / 26)) sound('call')
   thrust(dive.vel.length())
   hud(dive)
-  renderer.draw(dive.scene, dive.camera, dive.time, dive.wave, config.exposure)
+  renderer.draw(dive.scene, dive.camera, dive.time, dive.wave, config.exposure, dive)
   if (now - lastSave > 2200) {
     lastSave = now
     persist()
