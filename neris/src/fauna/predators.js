@@ -1,22 +1,25 @@
-import { TAU, sides, ink, mix, clamp } from './form.js'
+import { TAU, sides, ink, mix, clamp, tissue } from './form.js'
 import { dots, eyes, skin, streamer, midnight, black, gold, red } from './parts.js'
 
-const bone = ink(0xe7e0c7, 0.21),
-  gums = ink(0xb52c4a, 0.13),
+const rootTone = ink(0xbd8871),
+  bone = ink(0xe7debc, 0.38),
+  gums = ink(0x911b3a, 0.11),
   throat = ink(0x350722)
 const scale = ink(0x332342),
   hide = ink(0x611d45),
-  ember = ink(0xff6924, 2.1)
+  ember = ink(0xff6722, 1.53)
 
 function tusk(g, base, point, size) {
-  const knee = mix(base, point, 0.5)
-  knee[2] += 0.014
+  const knee = mix(base, point, 0.41)
+  knee[2] += size * 1.27
   g.tube(
     [base, knee, point],
-    (t) => size * (1 - t),
-    (t) => mix(ink(0xaa816f), bone, t),
+    (t) => size * (1 - t) ** 1.23,
+    (t) => mix(rootTone, bone, Math.sqrt(t)),
+    7,
     5,
-    6,
+    0,
+    tissue.enamel,
   )
 }
 
@@ -28,37 +31,53 @@ function jaws(g, section, z, width, height, count) {
     const c = Math.cos(t * TAU),
       s = Math.sin(t * TAU)
     return [
-      s * width * 0.93,
-      c * height * (long ? 0.83 : 0.72),
-      z + 0.032 + 0.18 * Math.pow(Math.abs(c), 0.86),
+      s * width * (0.94 + 0.026 * Math.cos(7 * TAU * t)),
+      c * height * (long ? 0.83 : 0.72) + 0.005 * Math.sin(17 * TAU * t),
+      z + 0.029 + 0.181 * Math.pow(Math.abs(c), 1.23) + 0.016 * Math.cos(6 * TAU * t) + 0.012 * c,
     ]
   }
   g.surface(
     (u, v) => {
       const p = mix(section(0, v), lip(v), u)
-      p[1] += 0.017 * Math.cos(v * TAU) * Math.sin(Math.PI * u)
+      const growth = Math.sin(Math.PI * u)
+      p[1] += (0.018 + 0.004 * Math.cos(23 * v * TAU + 4 * u)) * Math.cos(v * TAU) * growth
+      p[0] *= 1 + growth * (0.049 + 0.016 * Math.sin(v * TAU * 13 + u * 4))
       return p
     },
-    (u, v) => mix(midnight, scale, 0.5 + Math.sin(TAU * 16 * v) * 0.27),
-    11,
+    (u, v) => mix(scale, hide, clamp(0.12 + 0.16 * Math.sin(TAU * 11 * v + u * 3) + 0.43 * u ** 3)),
+    15,
     64,
     true,
   )
-  g.surface(
-    (u, v) => mix([0, 0, z - 0.08], lip(v), u),
-    (u) => mix(black, throat, u ** 1.5),
-    9,
+  const mouth = g.surface(
+    (u, v) => {
+      const p = mix([0, 0, z - 0.087], lip(v), u)
+      const fold = 0.93 + 0.07 * u + 0.014 * Math.sin(78 * u + 2 * Math.cos(v * TAU * 12))
+      p[0] *= fold
+      p[1] *= fold
+      return p
+    },
+    (u) => mix(throat, gums, u ** 2),
+    17,
     64,
     true,
+    false,
+    0,
+    tissue.throat,
   )
-  g.tube(lip, long ? 0.005 : 0.009, hide, 76, 7)
+  g.tube(lip, (t) => (long ? 0.005 : 0.009) * (1 + 0.19 * Math.sin(TAU * t * 19)), hide, 92, 7)
   for (let i = 0; i < count; i++) {
-    const t = i / count
+    const t = (i + 0.154 * Math.sin(i * 31)) / count
     const p = lip(t),
-      size = 0.33 + 0.19 * Math.sin(123 * i) + 0.14 * Math.sin(25 * i)
+      size = 0.31 + 0.31 * Math.sin(8 * i) ** 4 + 0.084 * Math.sin(3 * i)
     const [x, y, z0] = p
-    tusk(g, p, [x * (1 + size * 0.017), y * (1 - size * 1.45), z0 + 0.017], 0.0078)
-    const inner = mix(p, [0, 0, z - 0.08], 0.14)
+    tusk(
+      g,
+      p,
+      [x * (0.92 + 0.042 * Math.sin(i * 9)), y * (1 - size * 1.36), z0 + 0.006 + 0.019 * Math.cos(i * 4)],
+      long ? 0.0068 : 0.0092,
+    )
+    const inner = mouth(0.866, t)
     tusk(g, inner, [x * 0.72, y * (1 - size) * 0.75, z0 - 0.081], 0.0058)
   }
 }
@@ -100,16 +119,26 @@ export function fang(g) {
     30,
   )
   jaws(g, body, 0.133, 0.178, 0.216, 42)
-  eyes(g, 0.14, 0.121, 0.18, 0.047, ember, 14)
-  eyes(g, 0.176, 0.107, 0.151, 0.026, gold, 10)
+  eyes(g, 0.151, 0.122, 0.172, 0.039, ember, 14)
   for (const s of sides) {
-    const x = 0.24 * s
+    // A muscular, deeply fluted operculum protects the gill opening.
+    for (let i = 0; i < 4; i++) {
+      const line = (t) => body(0.08 + i * 0.039 + 0.077 * Math.sin(Math.PI * t), s * (0.126 + 0.264 * t))
+      g.tube(
+        line,
+        (t) => 0.0072 * Math.sin(Math.PI * t),
+        (t) => mix(scale, hide, t),
+        16,
+        6,
+      )
+    }
+    const x = 0.239 * s
     for (let i = 0; i < 5; i++) {
       const y = 0.03 - 0.032 * i
       const edge = [
         [0.11 * s, y, 0.014],
         [x * 1.32, y + 0.044, -0.089],
-        [x * 1.61, y * 1.7, -0.204],
+        [x * (1.74 - i * 0.069), y * 1.7, -0.204 - 0.019 * i],
       ]
       g.tube(edge, (t) => 0.014 * (1 - t), hide, 9, 6)
       g.fin(
@@ -117,7 +146,7 @@ export function fang(g) {
         [
           [0.11 * s, y, 0.014],
           [x * 1.3, y - 0.03, -0.171],
-          [x * 1.36, y * 1.47 - 0.04, -0.248],
+          [x * 1.33, y * 1.47 - 0.04, -0.248 - 0.019 * i],
         ],
         ink(0xa42052, 0.14, 0.64),
         8,
@@ -156,18 +185,32 @@ export function fang(g) {
   ]
   g.tube(
     lure,
-    (t) => 0.019 - 0.013 * t,
+    (t) => 0.006 + 0.02 * (1 - t) ** 2,
     (u) => mix(scale, gold, u ** 4),
     21,
     8,
   )
-  g.oval([0, 0.288, 0.46], [0.025, 0.051, 0.025], ember, 14)
-  g.oval([0, 0.288, 0.46], [0.048, 0.066, 0.048], ink(0xffc55a, 1, 0.24), 13, true)
+  g.oval([0, 0.286, 0.462], [0.019, 0.029, 0.021], ember, 15)
+  for (let i = 0; i < 6; i++) {
+    const a = (i * TAU) / 6
+    streamer(
+      g,
+      (t) => {
+        const r = 0.025 * Math.sin(Math.PI * t) + 0.006
+        return [r * Math.cos(a), 0.307 - 0.063 * t, r * Math.sin(a) + 0.461]
+      },
+      0.0048,
+      hide,
+      gold,
+      12,
+      0.09,
+    )
+  }
 }
 
 export function rift(g) {
   const crimson = ink(0x9a1245),
-    vein = ink(0xfa2956, 1.57)
+    vein = ink(0xfa2956, 1.42)
   const body = g.body(
     [
       [0.239, 0.092, 0.102],
@@ -183,7 +226,7 @@ export function rift(g) {
     26,
   )
   jaws(g, body, 0.239, 0.092, 0.102, 28)
-  eyes(g, 0.084, 0.052, 0.285, 0.022, vein, 15)
+  eyes(g, 0.085, 0.051, 0.285, 0.017, vein, 15)
   for (const s of sides) {
     // Brow spurs, split mandibles and a row of backswept plates.
     const horn = [
@@ -207,11 +250,15 @@ export function rift(g) {
     ]
     g.tube(
       jaw,
-      (t) => 0.024 * (1 - 0.66 * t * t),
+      (t) => 0.026 * (1 - 0.64 * t * t) * (0.94 + 0.064 * Math.cos(t * 34)),
       (u) => mix(scale, crimson, u),
       17,
       8,
     )
+    for (let j = 0; j < 4; j++) {
+      const z = 0.335 + j * 0.031
+      tusk(g, [s * 0.114, -0.109, z], [s * 0.091, -0.063 + 0.009 * Math.sin(6 * j), z - 0.015], 0.006)
+    }
     tusk(g, [s * 0.077, -0.076, 0.484], [s * 0.059, 0.006, 0.516], 0.012)
     for (let i = 0; i < 5; ++i) {
       const z = 0.205 - i * 0.048,
@@ -265,11 +312,21 @@ export function rift(g) {
       vein,
     )
   }
+  g.fin(
+    (u) => body(u * 0.83, 0),
+    (u) => {
+      const [x, y, z] = body(u * 0.83, 0)
+      return [x, y + 0.065 * (1 - u), z - 0.061]
+    },
+    ink(0x9b1642, 0.32, 0.51),
+    29,
+    5,
+  )
   for (let i = 0; i < 16; i++) {
     const p = body(i * 0.053, 0)
     p[1] -= 0.009
     g.tube(
-      [p, [0, p[1] + 0.112 - 0.005 * i, p[2] - 0.066]],
+      [p, [0, p[1] + 0.108 - 0.005 * i + 0.014 * Math.sin(7 * i), p[2] - 0.076 - 0.019 * Math.cos(i * 2)]],
       (u) => 0.019 * (1 - u),
       (u) => mix(crimson, vein, u ** 3),
       5,
@@ -280,9 +337,9 @@ export function rift(g) {
 }
 
 export function needle(g) {
-  const teal = ink(0x1d5665),
+  const teal = ink(0x36727a),
     acid = ink(0xcaff34, 1.3)
-  g.body(
+  const body = g.body(
     [
       [0.53, 0, 0],
       [0.33, 0.026, 0.012],
@@ -321,17 +378,23 @@ export function needle(g) {
       4,
       false,
     )
+    for (let k = 0; k < 3; k++) {
+      g.tube(
+        (t) => body(0.312 + 0.026 * k + 0.033 * Math.sin(Math.PI * t), s * (0.171 + 0.169 * t)),
+        (t) => 0.003 * Math.sin(Math.PI * t),
+        teal,
+        8,
+        4,
+      )
+    }
     g.tube(
-      [
-        [s * 0.04, -0.012, 0.184],
-        [s * 0.064, -0.006, 0.013],
-        [s * 0.02, 0.003, -0.26],
-      ],
-      0.005,
+      (t) => body(0.343 + 0.49 * t, s * (0.244 + 0.023 * Math.sin(4 * t))),
+      (t) => 0.0027 * Math.sin(Math.PI * t),
       acid,
-      12,
+      19,
       5,
     )
+    dots(g, (t) => body(0.353 + 0.44 * t, s * 0.294), 8, 0.0024, acid, 4)
   }
   g.fin(
     [
@@ -355,7 +418,7 @@ export function needle(g) {
 export function eclipse(g) {
   const abyss = ink(0x0b071c),
     muscle = ink(0x450d37),
-    fire = ink(0xff2028, 1.71)
+    fire = ink(0xff302a, 1.43)
   const mouth = g.body(
     [
       [0.31, 0.242, 0.252],
@@ -373,41 +436,67 @@ export function eclipse(g) {
   const funnel = g.surface(
     (u, v) => {
       const r = 0.242 * u * (1 + 0.021 * Math.cos(15 * TAU * v))
-      return [r * Math.cos(v * TAU), 1.04 * r * Math.sin(v * TAU), u * 0.33 - 0.011]
+      return [
+        r * Math.cos(v * TAU),
+        1.04 * r * Math.sin(v * TAU),
+        u * 0.33 - 0.011 + 0.006 * Math.sin(6 * TAU * v + u * 23),
+      ]
     },
     (u, v) => mix(black, gums, (0.62 + 0.31 * Math.sin(u * 66 + v * TAU)) * u ** 1.5),
     45,
     72,
     true,
+    false,
+    0,
+    tissue.throat,
   )
   for (let i = 0; i < 3; ++i) {
-    const r = 1 - i * 0.23,
+    const r = 1 - i * 0.191,
       count = 41 - i * 7
     g.tube((t) => funnel(r, t), 0.016, i === 0 ? hide : gums, 75, 6)
     for (let j = 0; j < count; ++j) {
-      const t = (j + 0.17 * i) / count
+      const t = (j + 0.17 * i + 0.126 * Math.sin(13 * j)) / count
       const p = funnel(r, t)
       const end = mix(p, [0, 0, 0.37], 0.26 + 0.23 * Math.sin(95 * j) ** 2)
-      end[2] = p[2] + 0.028 - 0.075 * i
-      tusk(g, p, end, 0.013 - i * 0.0018)
+      end[2] = p[2] + 0.039 - 0.025 * i
+      tusk(g, p, end, 0.012 - i * 0.002)
     }
   }
   for (let i = 0; i < 14; ++i) {
     const t = i / 14,
       a = t * TAU
     const point = (r, z) => [r * Math.sin(a), r * Math.cos(a), z]
-    const root = mouth(0.128, t)
-    const jaw = [root, point(0.286, 0.239), point(0.304, 0.358), point(0.209, 0.48 + 0.065 * Math.cos(i * 3))]
+    const root = mouth(0.197, t)
+    const jaw = [
+      root,
+      point(0.286, 0.239),
+      point(0.302 + 0.034 * Math.sin(18 * i), 0.361),
+      point(0.209, 0.48 + 0.065 * Math.cos(i * 3)),
+    ]
     g.tube(
       jaw,
-      (u) => 0.036 * (1 - u * u),
+      (u) => 0.029 * (1 - u * u) * (0.92 + 0.088 * Math.sin(u * 38)),
       (u) => mix(abyss, red, u ** 4),
       14,
       9,
     )
-    const eye = point(0.277, 0.277)
-    g.oval(eye, [0.017, 0.017, 0.021], fire, 9)
-    g.oval(point(0.281, 0.291), [0.008, 0.008, 0.011], black, 7)
+    const orbit = 0.309 + 0.012 * Math.sin(18 * i)
+    g.oval(point(orbit - 0.009, 0.284), [0.017, 0.017, 0.023], midnight, 10)
+    g.surface(
+      (u, v) => {
+        const offset = u * 2 - 1,
+          angle = a + (v - 0.5) * 0.076 * (1 - offset * offset)
+        const radius = orbit + 0.013 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v) + 0.004 * offset
+        return [radius * Math.sin(angle), radius * Math.cos(angle), 0.286 + offset * 0.021]
+      },
+      fire,
+      8,
+      5,
+      false,
+      false,
+      0,
+      tissue.eye,
+    )
     g.tube(
       (u) => mouth(0.086 + u * 0.85, t),
       (u) => 0.027 * (1 - u),
@@ -419,11 +508,27 @@ export function eclipse(g) {
       g,
       (u) => mouth(0.16 + u * 0.66, t + 0.023),
       9,
-      (u) => 0.009 - 0.006 * u,
+      (u) => (0.0053 - 0.003 * u) * (0.86 + 0.18 * Math.sin(u * 78)),
       fire,
     )
     const wave = (u) =>
-      point(0.24 + 0.127 * Math.sin(4 * u) + 0.033 * Math.sin(10 * u + 5 * a), 0.18 - 0.681 * u)
-    streamer(g, wave, 0.024, midnight, red, 21, 0.95)
+      point(
+        0.185 + 0.136 * Math.sin(4 * u) + 0.049 * Math.sin(9 * u + 5 * a),
+        0.18 - (0.672 + 0.081 * Math.sin(4 * a)) * u,
+      )
+    streamer(g, wave, 0.023, midnight, red, 25, 0.95)
+    g.fin(
+      wave,
+      (u) => {
+        const p = wave(u)
+        const r = 0.91 - 0.36 * Math.sin(Math.PI * u) ** 2
+        return [r * p[0], r * p[1], p[2] - 0.021 * u]
+      },
+      ink(0x791437, 0.18, 0.52),
+      13,
+      4,
+      true,
+      (u) => 0.95 * u * u,
+    )
   }
 }
