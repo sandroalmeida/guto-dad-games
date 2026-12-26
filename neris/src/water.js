@@ -1,157 +1,227 @@
 import * as T from 'three'
 import { random } from './ocean.js'
+import { cockpit } from './cockpit.js'
+import * as optics from './render/optics.js'
 
-const vert = `
-varying vec2 vUv;
-void main(){vUv=uv; gl_Position=vec4(position.xy,0.,1.);}
-`
-// World-space shafts of light, water surface, silt and the range front of the sonar.
-// Keep this separate from material shading so that it affects the entire ecosystem.
-const water = `
-uniform sampler2D sceneColor, depth, glow;
-uniform mat4 basis;
-uniform vec3 sun, sea;
-uniform vec2 scale, pixel;
-uniform float clockTime, altitude, pulse, exposure, fog, sunlight;
-varying vec2 vUv;
-float hash(vec2 p) {
-  vec3 p3=fract(vec3(p.xyx)*.1031);
-  p3+=dot(p3,p3.yzx+33.33);
-  return fract((p3.x+p3.y)*p3.z);
-}
-float noise(vec2 p){
-  vec2 i=floor(p), f=fract(p);
-  f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
-             mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
-}
-void main(){
-  float t=clockTime*.23;
-  vec2 uv=vUv, p=uv*2.-1.;
-  vec3 dir=(basis*vec4(p*scale,-1.,0.)).xyz;
-  float d=texture2D(depth,uv).r;
-  float z=.12*800./(800.-d*799.88);
-  float dist=z*length(dir);
-  dir=normalize(dir);
-  vec3 light=normalize(vec3(.27,.9,-.32));
-  float alignment=max(0.,dot(light,dir));
-  float f=1.-exp(-fog*fog*z*z);
-  vec3 c=texture2D(sceneColor,uv).rgb;
-  float h=smoothstep(-.45,.9,dir.y);
-  float clearWater=(.72+altitude*.32)*sunlight;
-  c*=1.-f*.64;
-  c+=sea*f*(.15+h*.4);
-  vec2 shaft=dir.xz-light.xz*dir.y/light.y;
-  float angle=atan(shaft.y,shaft.x)*10.;
-  float stripe=noise(vec2(angle,t*.33))*.54+noise(vec2(angle*3.6,t*.8))*.29+noise(vec2(angle*12.,t))*.17;
-  float rays=pow(stripe,3.)*(.085+h*.54+.53*alignment)*smoothstep(0.,95.,dist);
-  float halo=pow(alignment,4.);
-  float surface=smoothstep(.04,1.,dir.y)*f;
-  vec2 sky=dir.xz/max(.025,dir.y)*vec2(16.,22.);
-  float ripple=noise(sky*.47+t)*.55+noise(sky+vec2(t,-t))*.26+noise(sky*3.-t)*.19;
-  float foam=pow(1.-abs(ripple-.53),24.);
-  c+=sun*clearWater*(f*(h*h*.56+.72*halo)+rays+surface*foam*(.26+2.*halo));
-  c+=vec3(1.,.99,.86)*pow(alignment,65.)*f*sunlight*(.44+ripple);
-  vec2 b=5.*pixel;
-  vec3 glow1=texture2D(glow,uv).rgb;
-  vec3 glow2=(texture2D(glow,uv+b).rgb+texture2D(glow,uv-b).rgb+
-      texture2D(glow,uv+vec2(b.x,-b.y)).rgb+texture2D(glow,uv+vec2(-b.x,b.y)).rgb)*.25;
-  c+=.34*glow1+.24*glow2;
-  if(pulse>0.) {
-    float front=abs(dist-pulse);
-    c+=vec3(.054,.78,.89)*(.65*exp(-front*.98)+.095*exp(-front*.085))*(1.-smoothstep(130.,240.,dist));
-  }
-  c*=exposure*(1.-.26*dot(p,p));
-  c=mix(c,1.-exp(-c*1.6),smoothstep(.48,1.8,c));
-  gl_FragColor=vec4(c,1.);
-  #include <colorspace_fragment>
-  gl_FragColor.rgb+=(hash(gl_FragCoord.xy+fract(t)*32.)-.5)*.013;
-}`
-const bright = `
-uniform sampler2D sceneColor;
-uniform vec2 pixel;
-varying vec2 vUv;
-void main(){
-  vec3 c=vec3(0.);
-  for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++){
-    vec3 s=texture2D(sceneColor,vUv+vec2(float(x),float(y))*pixel*1.6).rgb;
-    c+=s*smoothstep(.55,.96,max(s.r,max(s.g,s.b)));
-  }
-  gl_FragColor=vec4(c/9.,1.);
-}`
+const key = new T.Vector3(0.34, 0.83, -0.32).normalize()
+const occlusionLayer = 2,
+  driftLayer = 3
+const shadowFocus = new T.Vector3()
 
 export function createRenderer(canvas) {
   const renderer = new T.WebGLRenderer({ canvas, powerPreference: 'high-performance', alpha: false })
-  const sceneTarget = new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1) })
-  const bloomTarget = new T.WebGLRenderTarget(1, 1, { depthBuffer: false })
+  const hdr = renderer.extensions.has('EXT_color_buffer_float')
+  const type = hdr ? T.HalfFloatType : T.UnsignedByteType
+  function buffer(options = {}) {
+    return new T.WebGLRenderTarget(1, 1, { type, depthBuffer: false, ...options })
+  }
+  const sceneTarget = buffer({ depthBuffer: true, depthTexture: new T.DepthTexture(1, 1) })
+  const volume = buffer({ minFilter: T.NearestFilter, magFilter: T.NearestFilter })
+  const reflect = buffer()
+  const spread = buffer()
+  const caustics = buffer({
+    wrapS: T.RepeatWrapping,
+    wrapT: T.RepeatWrapping,
+    type: T.UnsignedByteType,
+    minFilter: T.LinearMipmapLinearFilter,
+    generateMipmaps: true,
+  })
+  caustics.setSize(512, 512)
+
+  // Only static solids occlude distant sun shafts. Reuse the shadow atlas for
+  // consecutive frames and recenter it well before the sub leaves the covered area.
+  const lightCamera = new T.OrthographicCamera(-180, 180, 180, -180, 0.1, 620)
+  lightCamera.layers.set(occlusionLayer)
+  const atlas = buffer({
+    type: T.UnsignedByteType,
+    depthBuffer: true,
+    depthTexture: new T.DepthTexture(1, 1),
+  })
+  const mask = new T.MeshDepthMaterial({ side: T.DoubleSide })
+  let shadowScene
+  function bake(scene, camera) {
+    if (scene === shadowScene && camera.position.distanceToSquared(shadowFocus) < 18 ** 2) return
+    shadowScene = scene
+    shadowFocus.copy(camera.position)
+    lightCamera.position.copy(shadowFocus).addScaledVector(key, 310)
+    lightCamera.lookAt(shadowFocus)
+    lightCamera.updateMatrixWorld()
+    U.sunMatrix.value.multiplyMatrices(lightCamera.projectionMatrix, lightCamera.matrixWorldInverse)
+    const override = scene.overrideMaterial
+    scene.overrideMaterial = mask
+    renderer.setRenderTarget(atlas)
+    renderer.render(scene, lightCamera)
+    scene.overrideMaterial = override
+  }
+
   const post = new T.Scene(),
     ortho = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
-  const uniforms = {
-    sceneColor: { value: sceneTarget.texture },
-    depth: { value: sceneTarget.depthTexture },
-    glow: { value: bloomTarget.texture },
-    pixel: { value: new T.Vector2() },
-    scale: { value: new T.Vector2() },
-    basis: { value: new T.Matrix4() },
-    sun: { value: new T.Color() },
-    sunlight: { value: 1 },
-    sea: { value: new T.Color() },
-    clockTime: { value: 0 },
-    altitude: { value: 0 },
-    pulse: { value: 0 },
-    exposure: { value: 1 },
-    fog: { value: 0 },
+  const uniform = (value) => ({ value })
+  const U = {
+    sceneColor: uniform(sceneTarget.texture),
+    depthMap: uniform(sceneTarget.depthTexture),
+    occluders: uniform(atlas.depthTexture),
+    waterMap: uniform(caustics.texture),
+    volume: uniform(volume.texture),
+    bloomMap: uniform(reflect.texture),
+    brightMap: uniform(null),
+    pixel: uniform(new T.Vector2()),
+    scale: uniform(new T.Vector2()),
+    stride: uniform(new T.Vector2()),
+    volSize: uniform(new T.Vector2()),
+    basis: uniform(new T.Matrix4()),
+    sunMatrix: uniform(new T.Matrix4()),
+    clipRange: uniform(new T.Vector2()),
+    lightDirection: uniform(key),
+    source: uniform(new T.Vector3()),
+    aim: uniform(new T.Vector3()),
+    lamp: uniform(0),
+    sky: uniform(new T.Color()),
+    sea: uniform(new T.Color()),
+    port: uniform(new T.Vector3()),
+    starboard: uniform(new T.Vector3()),
+    thrust: uniform(-1),
+    wake: uniform(new T.Vector3()),
+    gateCenter: uniform(new T.Vector3()),
+    gateAxis: uniform(new T.Vector3()),
+    gateRadius: uniform(0),
+    gateTint: uniform(new T.Color()),
+    sunlight: uniform(1),
+    t: uniform(0),
+    pulse: uniform(0),
+    exposure: uniform(1),
+    density: uniform(0.014),
+    ice: uniform(0),
+    clarity: uniform(1),
   }
   const pass = (fragmentShader) =>
     new T.ShaderMaterial({
-      uniforms,
-      vertexShader: vert,
+      uniforms: U,
+      vertexShader: optics.fullscreen,
       fragmentShader,
       depthWrite: false,
       depthTest: false,
     })
-  const first = pass(bright),
-    second = pass(water)
-  const quad = new T.Mesh(new T.PlaneGeometry(2, 2), first)
+  const lenses = pass(optics.lensMap),
+    shafts = pass(optics.scatter),
+    bright = pass(optics.bright)
+  const blur = pass(optics.diffuse),
+    final = pass(optics.composite)
+  const quad = new T.Mesh(new T.PlaneGeometry(2, 2), lenses)
   quad.frustumCulled = false
   post.add(quad)
+  let lastQuality
   function resize(camera, quality) {
     const w = innerWidth,
-      h = innerHeight
-    const ratio = Math.min(
-      devicePixelRatio,
-      Math.sqrt((quality === 'high' ? 3.6e6 : quality === 'low' ? 0.65e6 : 1.8e6) / (w * h)),
-    )
-    const width = Math.floor(w * ratio),
-      height = Math.floor(h * ratio)
+      h = innerHeight,
+      low = quality === 'low',
+      high = quality === 'high'
+    const ratio = Math.min(devicePixelRatio, Math.sqrt((high ? 3.6e6 : low ? 0.69e6 : 1.86e6) / (w * h)))
+    const width = Math.max(2, Math.floor(w * ratio)),
+      height = Math.max(2, Math.floor(h * ratio))
     renderer.setSize(width, height, false)
+    if (quality !== lastQuality) {
+      sceneTarget.dispose()
+      sceneTarget.samples = low ? 0 : Math.min(renderer.capabilities.maxSamples, high ? 4 : 2)
+      const n = low ? 768 : high ? 2048 : 1536
+      atlas.setSize(n, n)
+      shadowScene = null
+      shafts.defines = { AO_COUNT: low ? 5 : high ? 16 : 10, RAY_COUNT: low ? 9 : high ? 24 : 16 }
+      if (!hdr) {
+        shafts.defines.LDR = 1
+        final.defines.LDR = 1
+      }
+      shafts.needsUpdate = true
+      lastQuality = quality
+    }
     sceneTarget.setSize(width, height)
-    bloomTarget.setSize(Math.ceil(width / 5), Math.ceil(height / 5))
-    uniforms.pixel.value.set(1 / width, 1 / height)
+    const shrink = low ? 3 : 2
+    volume.setSize(Math.ceil(width / shrink), Math.ceil(height / shrink))
+    reflect.setSize(Math.ceil(width / 4), Math.ceil(height / 4))
+    spread.setSize(reflect.width, reflect.height)
+    U.pixel.value.set(1 / width, 1 / height)
+    U.volSize.value.set(volume.width, volume.height)
     camera.aspect = w / h
     camera.fov = camera.aspect < 0.8 ? 86 : 66
     camera.updateProjectionMatrix()
   }
-  function draw(scene, camera, time, pulse, exposure) {
+  function renderPass(material, destination) {
+    renderer.setRenderTarget(destination)
+    quad.material = material
+    renderer.render(post, ortho)
+  }
+  let renderCockpit
+  function draw(scene, camera, time, pulse, exposure, dive) {
+    const { sky, sunlight = 1, stage = 0, lamp } = scene.userData
+    bake(scene, camera)
     renderer.setRenderTarget(sceneTarget)
     renderer.render(scene, camera)
     const k = Math.tan((camera.fov * Math.PI) / 360)
-    uniforms.scale.value.set(k * camera.aspect, k)
-    uniforms.basis.value.copy(camera.matrixWorld)
-    uniforms.altitude.value = camera.position.y / 166
-    uniforms.clockTime.value = time
-    uniforms.sun.value.set(scene.userData.sky)
-    uniforms.sunlight.value = scene.userData.sunlight ?? 1
-    uniforms.sea.value.copy(scene.background)
-    uniforms.fog.value = scene.fog.density
-    uniforms.exposure.value = exposure
-    uniforms.pulse.value = pulse
-    renderer.setRenderTarget(bloomTarget)
-    quad.material = first
-    renderer.render(post, ortho)
-    renderer.setRenderTarget(null)
-    quad.material = second
-    renderer.render(post, ortho)
+    U.scale.value.set(k * camera.aspect, k)
+    U.clipRange.value.set(camera.near, camera.far)
+    U.basis.value.copy(camera.matrixWorld)
+    U.t.value = time
+    U.sky.value.set(sky)
+    U.sunlight.value = sunlight
+    U.sea.value.copy(scene.background)
+    U.ice.value = stage === 6 ? 1 : 0
+    U.density.value = [0.014, 0.016, 0.014, 0.015, 0.018, 0.016, 0.012, 0.017, 0.016, 0.013][stage]
+    U.clarity.value = [1, 0.7, 0.41, 1, 0.04, 0.77, 1, 0.035, 0.15, 1][stage]
+    U.exposure.value = exposure
+    U.pulse.value = pulse
+    const gate = scene.userData.gate
+    U.gateRadius.value = gate?.r || 0
+    if (gate) {
+      U.gateCenter.value.copy(gate)
+      U.gateAxis.value.set(Math.sin(gate.yaw), 0, Math.cos(gate.yaw))
+      U.gateTint.value.set(scene.userData.exit ? 0xffa139 : 0x05e7fc)
+    }
+    U.thrust.value = -1
+    if (dive?.sub.object.visible) {
+      const vehicle = dive.sub.object
+      U.thrust.value = Math.min(1, dive.vel.length() / 27)
+      U.wake.value.set(0, 0, 1).applyQuaternion(vehicle.quaternion)
+      U.port.value.set(-1.006, -0.113, 2.17).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+      U.starboard.value.set(1.006, -0.113, 2.17).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+    }
+    U.lamp.value = lamp?.visible ? (scene.userData.external ? 1 : 0.132) : 0
+    if (lamp) {
+      U.source.value.copy(lamp.position)
+      U.aim.value.subVectors(lamp.target.position, lamp.position).normalize()
+    }
+    renderPass(lenses, caustics)
+    renderPass(shafts, volume)
+    renderPass(bright, reflect)
+    U.brightMap.value = reflect.texture
+    U.stride.value.set(1.27 / reflect.width, 0)
+    renderPass(blur, spread)
+    U.brightMap.value = spread.texture
+    U.stride.value.set(0, 1.27 / reflect.height)
+    renderPass(blur, reflect)
+    renderPass(final, null)
+
+    // Draw near-camera motes in their own pass. Each one is tested against
+    // the original scene depth, so it doesn't inherit the depth of a cliff behind it.
+    const dust = scene.userData.dust
+    if (dust) {
+      dust.material.uniforms.screenDepth.value = sceneTarget.depthTexture
+      dust.material.uniforms.viewport.value.set(sceneTarget.width, sceneTarget.height)
+      dust.material.uniforms.bearing.value.copy(U.aim.value)
+      dust.material.uniforms.lampOn.value = lamp.visible ? 1 : 0
+      const old = camera.layers.mask,
+        bg = scene.background
+      scene.background = null
+      renderer.autoClear = false
+      camera.layers.set(driftLayer)
+      renderer.render(scene, camera)
+      camera.layers.mask = old
+      renderer.autoClear = true
+      scene.background = bg
+    }
+    if (dive?.view === 1) {
+      renderCockpit ||= cockpit()
+      renderCockpit(renderer, dive, time)
+    }
   }
   return { draw, resize }
 }
@@ -159,27 +229,54 @@ export function createRenderer(canvas) {
 export function plankton() {
   const rand = random(637),
     vertices = []
-  for (let i = 0; i < 2700; i++) vertices.push(rand() * 100, rand() * 100, rand() * 100)
+  for (let i = 0; i < 9100; i++) vertices.push(rand() * 92, rand() * 92, rand() * 92)
   const geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
   const mat = new T.ShaderMaterial({
-    uniforms: { time: { value: 0 } },
+    uniforms: {
+      time: { value: 0 },
+      screenDepth: { value: null },
+      viewport: { value: new T.Vector2() },
+      bearing: { value: new T.Vector3() },
+      lampOn: { value: 0 },
+    },
     vertexShader: `
-      uniform float time; varying float alpha;
+      uniform float time,lampOn;
+      uniform vec2 viewport;
+      uniform vec3 bearing;
+      varying float alpha,seed;
       void main(){
-        vec3 p=mod(position+vec3(sin(time*.16+position.y),time*.28,.0)-cameraPosition+50.,100.)-50.;
+        seed=fract(74.412*position.x);
+        vec3 current=vec3(sin(time*.23+position.y)*.63+time*.073,
+          time*(seed>.985?.88:-.09+.085*seed),cos(time*.13+position.z)*.65);
+        vec3 p=mod(position+current-cameraPosition+46.,92.)-46.;
         vec4 mv=viewMatrix*vec4(p+cameraPosition,1.);
         gl_Position=projectionMatrix*mv;
-        gl_PointSize=clamp((28.+mod(position.x,4.)*11.)/-mv.z,1.,7.);
-        alpha=(1.-smoothstep(10.,50.,length(p)))*smoothstep(.0,5.,length(p))*.55;
+        float d=length(p);
+        float beam=smoothstep(.912,.985,dot(normalize(p),bearing))*lampOn;
+        float size=(.023+.115*pow(seed,8.))*viewport.y;
+        gl_PointSize=clamp(size/max(.1,-mv.z),1.,14.);
+        alpha=(1.-smoothstep(6.,45.,d))*smoothstep(.3,4.,d)*(.32+.55*beam)*
+            (.42+.58*seed)*(.8+.2*sin(position.z+time*1.35));
       }`,
-    fragmentShader: `varying float alpha;
-      void main(){gl_FragColor=vec4(.47,.86,.96,(1.-smoothstep(.06,.5,length(gl_PointCoord-.5)))*alpha);}`,
+    fragmentShader: `
+      varying float alpha,seed;
+      uniform sampler2D screenDepth;
+      uniform vec2 viewport;
+      void main(){
+        if(gl_FragCoord.z>texture2D(screenDepth,gl_FragCoord.xy/viewport).r)discard;
+        float r=length(gl_PointCoord-.5);
+        float a=1.-smoothstep(.015,.49,r);
+        if(seed>.985)a=.58*exp(-abs(r-.36)*19.)+.36*a;
+        gl_FragColor=vec4(mix(vec3(.53,.84,.96),vec3(1.,.93,.75),seed),a*alpha);
+      }`,
     transparent: true,
     depthWrite: false,
+    depthTest: false,
     blending: T.AdditiveBlending,
   })
   const object = new T.Points(geometry, mat)
+  object.layers.set(driftLayer)
   object.frustumCulled = false
   return { object, update: (t) => (mat.uniforms.time.value = t) }
 }
