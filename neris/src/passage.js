@@ -50,26 +50,79 @@ function living(f, stage, glow) {
         controls.push([...strand(t, s, r), s > 0 ? 2.48 : 2.87])
         vein.push([...strand(t, s, r - 2.42), 0.21])
       }
-      tube(s > 0 ? bark : kelp ? 0x21644e : 0x463866, controls, 7, 1)
-      tube(s > 0 ? glow : spore, vein, 5, 1)
+      // Both ends curl back into the surrounding reef. Twin lateral veins
+      // follow the helix around to the far side of the arch.
+      const tips = [
+        [-0.08, 26, 1.63],
+        [-0.14, 31, 0.08],
+        [1.09, 26, 1.47],
+        [1.16, 32, 0.04],
+      ]
+      for (const [t, r, size] of tips) {
+        const p = [...strand(t, s, r), size]
+        const q = [...strand(t, s, r - size), Math.min(size * 0.19, 0.11)]
+        if (t < 0) {
+          controls.unshift(p)
+          vein.unshift(q)
+        } else {
+          controls.push(p)
+          vein.push(q)
+        }
+      }
+      tube(s > 0 ? bark : kelp ? 0x21644e : 0x463866, controls, 9, 2)
+      tube(s > 0 ? glow : spore, vein, 5, 2)
     }
-    const frond = [point(a, 22, 32), point(a, 24, 40), point(a + 0.13, 30, 44), point(a + 0.26, 35, 49)]
-    tube(
-      bark,
-      frond.map((p, k) => [...p, [2.7, 2.1, 1.38, 0.2][k]]),
-      8,
-    )
-    const stem = new T.CatmullRomCurve3(frond.map((p) => new T.Vector3(...p)))
-    for (let j = 0; j < 5; j++) {
-      const t = j / 5,
-        angle = a + t * 0.22
-      const base = stem.getPoint(0.23 + t * 0.78).toArray(),
-        tip = point(angle - 0.15, 25 + t * 9, 41 + t * 10)
-      rod(crown, base, tip, 1.37, 0.23)
-      orb(j % 2 ? spore : glow, tip, 0.58, null, 7)
-      const node = strand(t, 1, 19.7)
-      orb(crown, node, 1.23, null, 8)
-      orb(spore, strand(t, 1, 18.79), 0.66, null, 7)
+    // A curved calyx with torn edges and a brush of luminous stamens.
+    // Veins follow the membrane parametrically so they stay attached.
+    const reach = rand(12, 21),
+      twist = rand(0.18, 0.4)
+    const calyx = (u, t) => {
+      const wave = Math.sin(t * Math.PI),
+        arc = (u - 0.5) * wave
+      const pleat = Math.sin(u * 8 * Math.PI + 1.3 * t)
+      const r = 21.75 + reach * Math.pow(t, 1.38) + arc * arc * 7 + 0.6 * pleat * wave
+      const z = 27 + t * (kelp ? 28 : 22) + 2 * Math.sin(t * Math.PI) - 4.3 * arc * arc
+      const pos = point(a + twist * t + 0.47 * arc, r, z)
+      return [...pos, 0.52 + 0.55 * t + 0.13 * pleat]
+    }
+    f.sheet(kelp ? 0x48745b : 0x93365a, 17, 13, calyx)
+    for (let j = 0; j <= 6; j++) {
+      const u = j / 6
+      const vein = Array.from({ length: 11 }, (_, k) => {
+        const t = k * 0.1
+        const [x, y, z] = calyx(u, t)
+        return [x, y, z + 0.08, j === 3 ? 1.57 * (1 - t) + 0.27 : 0.023 + 0.11 * (1 - t)]
+      })
+      tube(j === 3 ? bark : j % 2 ? crown : spore, vein, 5, 1)
+      const first = calyx(u, 0.27 + 0.067 * j).slice(0, 3)
+      const mid = point(a + twist * 0.58 + (u - 0.5) * 0.38, 26 + reach * 0.15, 45 + u * 4)
+      const tip = point(a + twist * 0.3 + (u - 0.5) * 0.34, 25 + reach * 0.14, rand(48, 56))
+      tube(
+        crown,
+        [
+          [...first, 0.31],
+          [...mid, 0.146],
+          [...tip, 0.064],
+        ],
+        5,
+        3,
+      )
+      orb(j % 2 ? spore : glow, tip, [0.19, 0.19, 0.47], null, 6)
+    }
+    for (let j = 0; j < 7; j++) {
+      const t = j / 7
+      const r = 19.67 + Math.sin(3 * t * TAU + i) * 0.86
+      const pos = strand(t, 1, r)
+      const size = rand(0.34, 0.77)
+      orb(crown, pos, [size, size, 1.34 * size], null, 7)
+      orb(spore, strand(t, 1, r - size * 0.66), size * 0.48, null, 5)
+      for (const s of sides) {
+        const limb = [0, 1, 2, 3].map((k) => {
+          const angle = a + (kelp ? 1.82 : 1) * t + 0.03 * k * s
+          return [...point(angle, r + 0.24 * k, end - t * 75 - 1.36 * k), 0.092 - 0.021 * k]
+        })
+        tube(spore, limb, 4, 1)
+      }
     }
     for (let j = 0; j < 6; j++) {
       const t = rand(0.05, 0.95)
@@ -85,33 +138,57 @@ function mineral(f, stage, glow) {
   const mid = ice ? 0x4980ac : hot ? 0x812f2d : 0x5e498f
   const face = ice ? 0x8acee1 : hot ? 0xc95431 : 0x976bca
   const { pose, rand, rod } = f
+  // Faceted prisms grow in clusters. Each crystal has a distinct shoulder,
+  // inclusion seam and tilted termination rather than a round cone.
+  function crystal(x, y, z, r, h, angle) {
+    pose([x, y, z], [rand(-0.38, 0.38), rand(-0.32, 0.32), angle], () => {
+      const n = ice ? 5 : 6
+      const section = (height, radius, skew) =>
+        Array.from({ length: n }, (_, k) => {
+          const a = (k * TAU) / n
+          return [Math.cos(a) * radius, height + Math.cos(a) * skew, Math.sin(a) * radius]
+        })
+      const p0 = section(0, r * 1.24, 0),
+        p1 = section(h * 0.52, r, r * 0.32),
+        p2 = section(h * 0.79, r * 0.81, r * 0.39)
+      f.loft(hot ? dark : mid, p0, p1)
+      f.loft(hot ? mid : face, p1, p2)
+      f.loft(face, p2, section(h, 0.04, 0))
+      if (hot || rand() > 0.44) {
+        const k = Math.floor(rand() * n)
+        rod(glow, p1[k], p2[k], r * 0.057, r * 0.029, 4)
+        if (hot) rod(glow, p0[k], p1[k], r * 0.073, r * 0.054, 4)
+      }
+    })
+  }
   casing(f, 14, 7, 23, 27, [mid, dark, dark], 1.6)
   for (let i = 0; i < 12; i++) {
     const a = (TAU * i) / 12
     for (let j = 0; j < 7; j++) {
       const z = end - j * 11.92
       pose([0, 0, z], [0, 0, a + j * 0.09], () => {
-        const h = rand(1, 5.5)
-        for (const s of sides) {
-          const p = [s * 2.35, 24, 0],
-            q = [s * 0.64, 23 - h * 0.56, 3],
-            tip = [s * 0.33, 21 - h, 6]
-          rod(s < 0 ? dark : face, p, q, 2.45, 1.57, 5)
-          rod(s < 0 ? mid : face, q, tip, 1.57, 0.01, 5)
-          rod(glow, [s * 1.38, 23.3 - h * 0.56, 3.1], tip, 0.22, 0.03, 4)
+        const h = rand(4.27, 8.28)
+        for (let k = -1; k <= 1; k++) {
+          const r = rand(0.56, 1.65)
+          crystal(k * 2.15, 23.62, rand(-2, 2), r, k === 0 ? h : h * rand(0.37, 0.84), Math.PI + k * 0.24)
         }
         if (j === 0) {
-          const offset = rand(-6, 6)
-          rod(mid, [0, 22, 1], [offset, 32 + h, 4], 3.95, 0.07, 5)
-          rod(face, [0, 22, 1], [offset - 4, 30, 8], 2.65, 0.07, 5)
+          for (let k = -2; k <= 2; k++)
+            crystal(k * 2.14, 23.14, 1.18, rand(1.11, 2.26), rand(6, 16), rand(-0.48, 0.48))
         }
-        rod(glow, [0, 21, 1], [0, 20.8, -6], 0.19)
+        const glint = [0, 1, 2].map((k) => [
+          Math.sin(k * 4 + i) * 1.32,
+          21 + rand(-0.7, 0.7),
+          -0.43 - k * 3.65,
+          0.24 - 0.054 * k,
+        ])
+        f.tube(glow, glint, 4, 1)
       })
     }
     const a0 = a + 0.18
     const vein = Array.from({ length: 12 }, (_, k) => [
       ...point(a0 + 0.1 * Math.sin(i + k), 20.7, end - k * 6.7),
-      0.31,
+      0.146,
     ])
     f.tube(glow, vein, 5, 1)
   }
@@ -132,9 +209,52 @@ function ossuary(f, stage, glow) {
       ],
       10,
     )
-    orb(ivory, [s * 10, 25, 35], [15, 10, 8], [0, 0, -s * 0.36])
-    orb(0x161e31, [s * 12, 24, 42], [6.3, 4.5, 3], [0, 0, -s * 0.42])
-    orb(glow, [s * 12, 24, 45], [2, 2.66, 0.84], [0, 0, -s * 0.42])
+    orb(ivory, [s * 11, 24, 35], [12.7, 9.62, 7.26], [0, 0, -s * 0.36], 22)
+    orb(0x161e31, [s * 13, 25, 41], [7.81, 4.16, 2.81], [0, 0, s * 0.41], 18)
+    const socket = Array.from({ length: 20 }, (_, j) => {
+      const a = (TAU * j) / 20,
+        x = 7.8 * Math.cos(a)
+      return [s * (13 + x), 25.15 + 3.6 * Math.sin(a) + x * 0.44, 42.52 - x * 0.12, 1.31 + 0.67 * Math.sin(a)]
+    })
+    tube(ivory, socket, 8, 2, true)
+    tube(
+      ivory,
+      [
+        [s * 2, 23, 45, 2.67],
+        [s * 10, 30, 44, 2.51],
+        [s * 19, 32.31, 41, 2.34],
+        [s * 31, 37, 30, 0.21],
+      ],
+      9,
+      5,
+    )
+    for (let i = 0; i < 4; i++) {
+      tube(
+        ivory,
+        [
+          [s * 17, 24 - i * 2, 37, 2.47],
+          [s * 22, 21 - i * 2, 40, 1.82],
+          [s * (27 + i), 24 - 3 * i, 34, 0.31],
+        ],
+        7,
+        3,
+      )
+      orb(glow, [s * (12 + 0.71 * i), 24.8 + i * 0.28, 43.94], [0.38, 1.19, 0.29], [0, 0, s * 0.36])
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = 0.06 + i * 0.25
+      const pt = (r, z) => [s * Math.sin(a) * r, Math.cos(a) * r, z]
+      const size = rand(1.6, 4.74)
+      tube(
+        enamel,
+        [
+          [...pt(21, 40), 1.36],
+          [...pt(19, 42), 1.16],
+          [...pt(19 - size, 42.27), 0.13],
+        ],
+        8,
+      )
+    }
     tube(
       enamel,
       [
@@ -147,6 +267,18 @@ function ossuary(f, stage, glow) {
     for (let j = 0; j < 9; j++) {
       const z = end - 9 * j
       const w = 22 + Math.sin(j * 1.6) * 1.9
+      orb(enamel, [s * 7, 22, z + 0.66], [3.72, 3.67, 2.71], [0, 0, s * 0.24], 10)
+      for (const k of sides) {
+        tube(
+          ivory,
+          [
+            [s * 5, 21, z, 1.91],
+            [s * 8.12, 24.6, z + 1.25 * k, 1.64],
+            [s * 11, 25.5, z + 3 * k, 0.38],
+          ],
+          7,
+        )
+      }
       const ribs = [
         [0, 23, z, 4.6],
         [s * 15, 17, z + 1, 3.7],
@@ -165,7 +297,17 @@ function ossuary(f, stage, glow) {
       for (let k = 0; k < 4; k++) {
         const a = 0.21 + k * 0.34
         const fang = (r) => [s * Math.cos(a) * r, Math.sin(a) * r, z + 1]
-        rod(enamel, fang(22), fang(rand(15.3, 18.2)), 1.06, 0.05, 6)
+        const [x, y, q] = fang(19.6)
+        tube(
+          enamel,
+          [
+            [...fang(22), 1.11],
+            [x, y, q + 0.46, 0.81],
+            [...fang(rand(15.3, 18.2)), 0.05],
+          ],
+          8,
+          2,
+        )
       }
     }
     for (const dir of sides) {
@@ -182,6 +324,7 @@ function ossuary(f, stage, glow) {
   for (let i = 0; i < 10; i++) {
     const z = end - i * 8.34
     orb(enamel, [0, 23, z], [6, 5.7, 3.8])
+    f.ring(ivory, [0, 23, z + 1.64], [6.33, 5.14], 0.84, [0, 0.07, 0.16], 15)
     rod(ivory, [0, 23, z], [0, 34, z - 6], 2.8, 0.1)
     orb(glow, [0, 17.6, z], 0.94, null, 8)
   }
@@ -203,6 +346,28 @@ function vault(f, stage, glow) {
         rod(trim, [0, 24, 35], [0, 40, 39], 4.13, 0.04, 5)
         rod(glow, [0, 36, 39], [0, 42, 39], 1.07, 0.04, 5)
       }
+      // An engraved radial rim, split braces and worn locking jaws.
+      const carbon = 0x172636
+      const cap = ship ? 0xb7b79b : gold ? 0x9beccb : 0xababec
+      box(carbon, [0, 22.4, 38.72], [width * 0.85, 3.22, 0.53])
+      box(plate, [0, 22.4, 39.03], [width * 0.76, 2.69, 0.53])
+      for (let j = -4; j <= 4; j++) {
+        box(
+          j % 3 ? frame : glow,
+          [j * width * 0.076, 22.49, 39.42],
+          [0.31, j % 3 ? 1.33 : 1.87, 0.31],
+          [0, 0, 0.27],
+        )
+      }
+      for (const s of sides) {
+        rod(cap, [s * width * 0.46, 20, 36], [s * width * 0.46, 20, 40], 0.73, 0.73, 8)
+        rod(carbon, [s * width * 0.46, 20, 39.9], [s * width * 0.46, 20, 40.31], 0.41, 0.41, 6)
+        box(trim, [s * width * 0.45, 22.6, 38.61], [1.41, 3.29, 1.39], [0, 0, s * 0.29])
+        if (!ship) {
+          rod(frame, [0, 23, 36], [s * width * 0.42, gold ? 35 : 31, 34], 1.82, 0.11, 6)
+          rod(trim, [s * width * 0.38, 25, 36], [0, gold ? 37 : 29, 36], 0.99, 0.07, 6)
+        }
+      }
       for (const s of sides) {
         const x = s * width * 0.42
         rod(frame, [x, 19.5, -end], [x, 19.5, end], 1.29)
@@ -216,7 +381,31 @@ function vault(f, stage, glow) {
         if (j === 7) continue
         box(plate, [0, 20.33, z - 5.2], [width * 0.61, 2, 9.9])
         for (const s of sides) {
-          box(j % 2 ? glow : gem, [s * 1.89, 19.09, z - 5.4], [4.94, 0.57, 0.66], [0, -s * 0.56, 0])
+          if (ship) {
+            for (let k = 0; k < 7; k++)
+              box(
+                frame,
+                [s * width * 0.16, 19.21, z - 3.2 - 0.77 * k],
+                [width * 0.23, 0.36, 0.31],
+                [0.21, 0, 0],
+              )
+            box(glow, [s * width * 0.25, 18.87, z - 5.42], [0.15, 0.34, 3])
+            if (i % 2 && j % 3 === 1)
+              f.tube(
+                carbon,
+                [
+                  [s * 4, 19.29, z - 3, 0.21],
+                  [s * 5, 16.8, z - 5, 0.18],
+                  [s * 7, 18.91, z - 7, 0.14],
+                ],
+                6,
+                4,
+              )
+          } else {
+            rod(trim, [s * width * 0.23, 19.18, z - 4.38], [0, 19, z - 7.91], 0.26, 0.21, 6)
+            rod(glow, [s * width * 0.23, 18.97, z - 4.38], [0, 18.77, z - 7.91], 0.063, 0.047, 5)
+            if (s > 0) f.ring(frame, [0, 19.12, z - 4.91], width * 0.15, 0.19, [Math.PI / 2, 0, 0], 10, 5)
+          }
           box(trim, [s * width * 0.31, 19.61, z - 5.4], [0.62, 1, 6])
         }
         if (!ship) {
@@ -247,11 +436,20 @@ function curtain(color) {
       uniform float clock,opening;
       void main(){
         float r=length(p), a=atan(p.y,p.x);
-        float ripples=sin(r*49.-clock*2.+sin(a*6.+clock)*.44);
-        float seams=pow(max(0.,cos(a*12.+r*4.)),12.);
+        // Interference between two counter-rotating strata of the seal.
+        vec2 q=p*8.;
+        for(int i=1;i<=3;i++){
+          float k=float(i);
+          q+=.54/k*sin(q.yx*k+clock*vec2(.73,-.61)+k);
+        }
+        float curl=sin(q.x+q.y)*cos(q.x-q.y);
+        float ripples=sin(r*64.-clock*2.+curl*2.);
+        float seams=pow(max(0.,cos(a*12.+r*4.+curl*.89)),12.);
         float edge=smoothstep(.93,1.,r);
         float rim=1.-smoothstep(.0,.022,abs(r-opening));
-        vec3 color=tint*(.08+.06*ripples+.22*seams+.78*rim);
+        float threads=pow(max(.0,1.-abs(curl+.28*ripples)),16.);
+        vec3 color=tint*(.06+.025*ripples+.12*seams+.14*threads+.52*rim);
+        color+=vec3(.7,.86,1.)*(.65*rim+.64*pow(r,9.)*threads);
         gl_FragColor=vec4(color,(1.-edge)*smoothstep(opening-.025,opening+.01,r)*.96);
       }`,
   })
@@ -268,7 +466,19 @@ function curtain(color) {
 const builders = [living, living, mineral, ossuary, mineral, vault, mineral, ossuary, vault, vault]
 
 export function createPassage(stage, gates) {
-  const f = foundry(stage.seed + 911)
+  const profiles = [
+    'coral',
+    'coral',
+    'mineral',
+    'bone',
+    'mineral',
+    'hull',
+    'mineral',
+    'bone',
+    'temple',
+    'temple',
+  ]
+  const f = foundry(stage.seed + 911, profiles[stage.index])
   const color = tint[stage.index],
     glow = light(color, 2.1)
   const object = new T.Group()
@@ -279,18 +489,45 @@ export function createPassage(stage, gates) {
   object.lookAt(new T.Vector3().copy(gates[1]))
   f.pose([0, 34, 0], [0, 0, 0], () => {
     builders[stage.index](f, stage.index, glow)
+    for (const z of [-32, -11, 11, 32]) f.illuminate([0, 0, z], 31, color, 1.71)
     for (const s of sides) {
       for (const z of [-end, 0, end]) {
         const base = [s * 19, -12, z]
         f.rod(stage.stone, [s * 25, -192, z], base, 10, 4, 8)
         f.rod(stage.stone, [s * 31, -61, z + 3], base, 6, 2, 6)
-        f.rod(glow, [s * 20, -28, z + 3.7], [s * 19, -14, z + 3.1], 0.21)
+        // Buttresses split into hanging roots and deep, mineralised anchors.
+        for (let j = 0; j < 6; j++) {
+          const x = s * (17 + j * 1.57),
+            d = z + f.rand(-6, 6)
+          const h = f.rand(49, 137)
+          f.tube(
+            stage.stone,
+            [
+              [...base, 1.77],
+              [x, -20, d, 2.35],
+              [x + s * 4, -31, d + 2, 2.83],
+              [x + s * 2, -h, d + 6, 4.48],
+              [x + s * 5, -165, d + 4, 5.61],
+            ],
+            6,
+            3,
+          )
+          if (j % 2 === 0)
+            f.tube(
+              glow,
+              [
+                [...base, 0.24],
+                [x, -21, d + 2, 0.151],
+                [x + s * 3, -33, d + 4, 0.072],
+              ],
+              5,
+            )
+        }
       }
     }
   })
   const shell = f.finish()
   shell.object.position.y = -34
-  const lighting = shell.object.children[1].material
   const seal = curtain(color)
   object.add(shell.object, seal.object)
   const obstacles = []
@@ -310,8 +547,7 @@ export function createPassage(stage, gates) {
     seal.object.visible = amount < 1
     seal.uniforms.clock.value = t
     seal.uniforms.opening.value = amount * 1.03
-    lighting.color.setScalar(0.032 + 0.97 * amount)
-    shell.update(-t * 2.7)
+    shell.update(-t * 2.7, amount)
   }
   return { object, obstacles, update }
 }
