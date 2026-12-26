@@ -172,7 +172,8 @@ function preview(entry) {
   const box = new T.Box3().setFromObject(unit.object)
   const sphere = box.getBoundingSphere(new T.Sphere())
   unit.object.position.sub(sphere.center)
-  camera.position.set(0, sphere.radius * 0.55, sphere.radius * (entry.site ? 2.74 : 2.24))
+  const tall = ['lantern', 'crown', 'glass', 'cathedral', 'bloom'].includes(entry.id)
+  camera.position.set(0, sphere.radius * 0.55, sphere.radius * (entry.site ? 2.74 : tall ? 3.22 : 2.24))
   camera.lookAt(0, 0, 0)
   const started = performance.now()
   let frame
