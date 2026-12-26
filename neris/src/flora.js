@@ -1,12 +1,13 @@
 import * as THREE from 'three'
 import { buildGrowth, forms } from './flora/growth.js'
-import { random as randomSource } from './ocean.js'
+import { RADIUS, random as randomSource } from './ocean.js'
+import { tissueMaterial } from './flora/tissue.js'
 
 // Large plants are the skeleton of a garden. The smaller forms grow in
 // pockets around them, with repeated entries indicating a preferred host.
 const habitats = [
   // leaf, tip, coral, petal, amber, pearl
-  ['197681 5ce9d6 eb4672 9453ef ff9a32 ffd6ae', 'fan fan bell kelp fan helix', 'crown tower fan', 840],
+  ['175966 90d8bf ee4e48 7051aa fca14f ffd69b', 'fan fan bell kelp fan helix', 'crown tower fan', 840],
   ['0e8866 a9ffb8 f38545 39b695 ffd466 fff3d8', 'kelp kelp kelp helix kelp', 'crown kelp tower', 1080],
   ['51429a 7efbff fd89e6 a55aff ff8caa ffe0ff', 'shard shard bell shard helix', 'shard crown shard', 830],
   ['174762 88cabe a2c2cd 397d96 91cbbb e0fff6', 'fan helix fan', 'tower fan tower', 405],
@@ -18,57 +19,49 @@ const habitats = [
   ['05767c 63f6ce f6a945 21a8ae ffdf70 fffada', 'helix helix fan bell', 'tower fan crown', 890],
 ]
 
-const heights = { fan: 11, kelp: 24, tower: 7, crown: 6, bell: 14, grass: 3, shard: 16, helix: 19 }
+const heights = {
+  fan: 9.8,
+  kelp: 22,
+  tower: 6,
+  crown: 5,
+  bell: 12,
+  grass: 2.8,
+  shard: 16,
+  helix: 19,
+  shelf: 2.4,
+}
 const tileSize = 64
-const visibility = 196
+const visibility = 182
 
-function tissueMaterial(time) {
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.tideTime = time
-    shader.vertexShader =
-      `
-      uniform float tideTime;
-      attribute vec2 tissue;
-      varying float pulse;
-      varying vec3 cells;
-    ` +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-      #include <begin_vertex>
-      vec3 root = instanceMatrix[3].xyz;
-      float water = dot(root.xz, vec2(.061,.078)) + tideTime*.81;
-      float phase = (root.z*1.3 + root.x*.7);
-      cells = position*vec3(21.,13.,21.);
-      vec2 drift = vec2(sin(water-position.y*2.2), cos(water*.83-position.y*2.8));
-      drift += vec2(.25,.32) * sin(water*2.7 + 9.*position.x + 6.*position.z);
-      transformed.xz += drift * tissue.y + .069*position.y*vec2(sin(phase),cos(phase));
-      vColor *= vec3(1.+.23*sin(phase), .94+.17*sin(phase*1.3), .94+.16*cos(phase));
-      vColor *= .35+.65*smoothstep(-.08,.23,position.y);
-      pulse = tissue.x * (.91 + .17*sin(tideTime*1.4 + phase + position.y*6.2));
-    `,
-      )
-    // Small flecks and veins stay fixed to each surface as it sways.
-    // Fade them out at subpixel scales to prevent shimmer while swimming.
-    shader.fragmentShader =
-      'varying float pulse; varying vec3 cells;\n' +
-      shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `
-        #include <emissivemap_fragment>
-        float closeUp = 1.-smoothstep(.08,.45,length(fwidth(cells)));
-        vec3 pores = cells + .21*sin(cells.zxy*2.9);
-        float grain = sin(pores.y*11. + pores.x + pores.z);
-        vec3 vein = cos(pores*6.283);
-        float fleck = smoothstep(1.78,2.8,vein.x+vein.y+vein.z);
-        diffuseColor.rgb *= 1.+(.095*grain + .06*vein.z)*closeUp;
-        totalEmissiveRadiance += diffuseColor.rgb * pulse;
-        totalEmissiveRadiance += sqrt(diffuseColor.rgb) * (.035 + .85*pulse) * fleck * closeUp;
-      `,
-      )
+// Thousands of colonies can settle on instances of the same detailed cliff.
+// Partition the source triangles once per shape, in the rock's local space.
+function indexSurface(geometry) {
+  const points = geometry.attributes.position
+  const index = geometry.index
+  const vertex = (i) => new THREE.Vector3().fromBufferAttribute(points, index ? index.getX(i) : i)
+  const faces = []
+  for (let i = 0; i < (index?.count ?? points.count); i += 3) {
+    const a = vertex(i),
+      b = vertex(i + 1),
+      c = vertex(i + 2)
+    const center = a
+      .clone()
+      .add(b)
+      .add(c)
+      .multiplyScalar(1 / 3)
+    faces.push({ a, b, c, center })
   }
-  return material
+  function partition(list) {
+    const box = new THREE.Box3()
+    for (const { a, b, c } of list) box.expandByPoint(a).expandByPoint(b).expandByPoint(c)
+    if (list.length <= 14) return { box, faces: list }
+    const size = box.getSize(new THREE.Vector3())
+    const axis = size.x > size.y && size.x > size.z ? 'x' : size.y > size.z ? 'y' : 'z'
+    list.sort((a, b) => a.center[axis] - b.center[axis])
+    const mid = Math.floor(list.length / 2)
+    return { box, left: partition(list.slice(0, mid)), right: partition(list.slice(mid)) }
+  }
+  return partition(faces)
 }
 
 // Place roots on the actual eroded faces of the rocks, including the
@@ -77,20 +70,28 @@ function reefSurface(height, rocks) {
   if (!rocks) return height
   const cells = new Map()
   const cell = (x) => Math.floor(x / 24)
-  const ray = new THREE.Raycaster()
-  const hits = []
-  ray.ray.direction.set(0, -1, 0)
+  const vertical = new THREE.Ray()
+  vertical.direction.set(0, -1, 0)
+  const local = new THREE.Ray(),
+    point = new THREE.Vector3()
+  function highest(node, matrix, y) {
+    if (!local.intersectsBox(node.box)) return y
+    if (!node.faces) return highest(node.right, matrix, highest(node.left, matrix, y))
+    for (const { a, b, c } of node.faces) {
+      if (local.intersectTriangle(a, b, c, true, point)) y = Math.max(y, point.applyMatrix4(matrix).y)
+    }
+    return y
+  }
   rocks.updateWorldMatrix(true, true)
   rocks.traverse((mesh) => {
-    if (!mesh.isInstancedMesh) return
-    const proxy = new THREE.Mesh(mesh.geometry, mesh.material)
-    mesh.geometry.computeBoundingBox()
+    if (!mesh.isInstancedMesh || mesh.userData.skipGrowth) return
+    const surface = indexSurface(mesh.geometry)
     for (let i = 0; i < mesh.count; i++) {
       const matrix = new THREE.Matrix4()
       mesh.getMatrixAt(i, matrix)
       matrix.premultiply(mesh.matrixWorld)
-      const box = mesh.geometry.boundingBox.clone().applyMatrix4(matrix)
-      const slab = { box, matrix, proxy }
+      const box = surface.box.clone().applyMatrix4(matrix)
+      const slab = { box, matrix, inverse: matrix.clone().invert(), surface }
       for (let u = cell(box.min.x); u <= cell(box.max.x); u++) {
         for (let v = cell(box.min.z); v <= cell(box.max.z); v++) {
           const key = u * 128 + v
@@ -104,13 +105,11 @@ function reefSurface(height, rocks) {
     let y = height(x, z)
     const slabs = cells.get(cell(x) * 128 + cell(z))
     if (!slabs) return y
-    ray.ray.origin.set(x, 300, z)
-    for (const { box, matrix, proxy } of slabs) {
+    vertical.origin.set(x, 300, z)
+    for (const { box, matrix, surface, inverse } of slabs) {
       if (x < box.min.x || x > box.max.x || z < box.min.z || z > box.max.z || y > box.max.y) continue
-      proxy.matrixWorld.copy(matrix)
-      hits.length = 0
-      proxy.raycast(ray, hits)
-      for (const hit of hits) y = Math.max(y, hit.point.y)
+      local.copy(vertical).applyMatrix4(inverse)
+      y = highest(surface, matrix, y)
     }
     return y
   }
@@ -123,16 +122,20 @@ function scatter(stage, seed, height, avoid, anchors) {
   let state = 997 + stage * 131
   for (const c of String(seed)) state = Math.imul(state, 31) + c.charCodeAt(0)
   const random = randomSource(state)
+  const cover = randomSource(state + 1904)
+  const meadow = randomSource(state + 2753)
   const pick = (items) => items[Math.floor(random() * items.length)]
   const tiles = new Map()
   const counts = {}
   const localBox = new THREE.Box3()
   const bounds = new THREE.Sphere()
-  function grow(form, x, z, scale, angle) {
-    if (x * x + z * z > 650 * 650 || avoid(x, z)) return
+  function grow(form, x, z, scale, angle, variation = random) {
+    if (x * x + z * z > RADIUS * RADIUS || avoid(x, z)) return
     const y = height(x, z)
-    const size = Math.min(31, heights[form] * scale)
-    const spread = size * (0.78 + 0.37 * random())
+    const size = Math.min(31, heights[form] * scale) * (stage === 0 && form === 'kelp' ? 0.69 : 1)
+    const spread = size * (0.74 + 0.41 * variation())
+    // Keep background kelp from growing through the foreground fans.
+    if (form === 'kelp' && stage === 0 && anchors.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < 8)) return
     const matrix = new THREE.Matrix4().makeRotationY(angle)
     matrix.scale(new THREE.Vector3(spread, size, spread))
     matrix.setPosition(x, y - 0.022 * size, z)
@@ -146,10 +149,44 @@ function scatter(stage, seed, height, avoid, anchors) {
     counts[form] = 1 + (counts[form] || 0)
   }
 
+  function carpet(x, z, size, plants) {
+    const bearing = cover() * 6.28
+    for (let i = 0; i < plants; i++) {
+      const theta = bearing + i * 2.4
+      const d = size * (0.3 + 2.9 * cover())
+      const form = cover() < 0.56 ? 'shelf' : 'grass'
+      grow(
+        form,
+        x + d * Math.cos(theta),
+        z + d * Math.sin(theta),
+        size * (0.38 + 0.86 * cover()),
+        theta,
+        cover,
+      )
+    }
+  }
+
+  // Curving runners carry small offshoots out onto the sand. Use a separate
+  // seed so their density can change without moving mature colonies.
+  function runners(x, z, size) {
+    let theta = meadow() * 6.28
+    const shoots = 5 + Math.floor(meadow() * 7)
+    for (let i = 0; i < shoots; i++) {
+      theta += (meadow() - 0.5) * 0.9
+      const spacing = 0.65 + meadow() * 1.84
+      x += Math.cos(theta) * spacing
+      z += Math.sin(theta) * spacing
+      const width = size * (0.33 + 0.66 * meadow()) * (1 - (0.42 * i) / shoots)
+      grow('grass', x, z, width, theta + meadow(), meadow)
+    }
+  }
+
   function garden(x, z, host, hero = false) {
     const size = hero ? 1.12 : 0.5 + random() * 0.75
     const bearing = random() * 6.28
     grow(host, x, z, size, hero && host === 'fan' ? 0.55 * random() : bearing)
+    carpet(x, z, size, hero ? 15 : 5)
+    if (hero || meadow() < 0.72) runners(x, z, size)
 
     // Stands of kelp follow the current. Angular outcrops and chimneys
     // instead cluster close to the main spire.
@@ -175,6 +212,7 @@ function scatter(stage, seed, height, avoid, anchors) {
       const cx = x + Math.cos(theta) * d,
         cz = z + Math.sin(theta) * d
       const n = form === 'tower' ? 5 : 2
+      if (hero || form === 'fan') carpet(cx, cz, size * 0.78, hero ? 6 : 3)
       for (let i = 0; i < n; i++) {
         const angle = theta + i * 2.4
         const r = Math.sqrt(i) * size * 1.6
@@ -190,7 +228,7 @@ function scatter(stage, seed, height, avoid, anchors) {
   }
   for (let i = 0; i < gardens; i++) {
     const theta = random() * 6.28
-    const radius = 633 * Math.sqrt(random())
+    const radius = (RADIUS - 17) * Math.sqrt(random())
     const x = radius * Math.cos(theta),
       z = radius * Math.sin(theta)
     garden(x, z, pick(canopy))
@@ -203,7 +241,6 @@ export function createFlora({ stage, seed, height, avoid = () => false, anchors 
   const object = new THREE.Group()
   object.name = 'Neris reef gardens'
   const time = { value: 0 }
-  const material = tissueMaterial(time)
   const colors = {}
   const swatches = habitats[stage][0].split(' ')
   const channels = ['leaf', 'tip', 'coral', 'petal', 'amber', 'pearl']
@@ -212,15 +249,17 @@ export function createFlora({ stage, seed, height, avoid = () => false, anchors 
   })
   const { tiles, counts } = scatter(stage, seed, reefSurface(height, rocks), avoid, anchors)
 
-  // Only upload the visible part of each batch. This keeps the entire
-  // biome under sixteen draw calls, regardless of the number of gardens.
+  // Batch visible colonies by detail level, independent of garden count.
+  const material = tissueMaterial(time)
+  const branchMaterial = counts.fan ? tissueMaterial(time, true) : null
   const batches = {}
   const meshes = []
   for (const form of Object.keys(forms)) {
     if (!counts[form]) continue
-    batches[form] = [true, false].map((near) => {
-      const mesh = new THREE.InstancedMesh(buildGrowth(form, near, colors), material, counts[form])
-      mesh.name = form + (near ? ' detail' : ' distance')
+    batches[form] = [0, 1, 2].map((detail) => {
+      const geometry = buildGrowth(form, detail, colors)
+      const mesh = new THREE.InstancedMesh(geometry, form === 'fan' ? branchMaterial : material, counts[form])
+      mesh.name = form + ' ' + detail
       mesh.frustumCulled = false
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
       mesh.count = 0
@@ -244,9 +283,10 @@ export function createFlora({ stage, seed, height, avoid = () => false, anchors 
       for (const { form, matrix, bounds, size } of plants) {
         const distance = eye.distanceTo(bounds.center)
         if (distance > visibility || !frustum.intersectsSphere(bounds)) continue
-        if (form === 'grass' && distance > 116) continue
-        const near = distance < Math.min(65, 10 + size * 4)
-        const mesh = batches[form][near ? 0 : 1]
+        if ((form === 'grass' || form === 'shelf') && distance > 109) continue
+        const near = distance < Math.min(24, 4 + size * 1.6)
+        const mid = distance < Math.min(65, 8 + size * 4.1)
+        const mesh = batches[form][near ? 2 : mid ? 1 : 0]
         mesh.setMatrixAt(mesh.count++, matrix)
       }
     }
