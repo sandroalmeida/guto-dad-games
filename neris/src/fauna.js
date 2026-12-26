@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { species } from './fauna/catalog.js'
 import { Form } from './fauna/form.js'
 import { skin } from './fauna/water.js'
+import { disposePigment } from './fauna/pigment.js'
 import { aurora, kite } from './fauna/rays.js'
 import { fish, veiltail } from './fauna/fish.js'
 import { bell, crown, bloom, carousel } from './fauna/drifters.js'
@@ -65,11 +66,16 @@ export function createAnimal(id) {
   const { meshes, rate, center, length, scale } = cache.get(id) || build(id)
   const object = new THREE.Group()
   object.name = id
+  const signature = Math.random()
   let phase = Math.random() * Math.PI * 2,
     last = 0
   // Shared materials still need independent stroke timing for every animal.
   function beforeRender(renderer, scene, camera, geometry, material) {
+    if (!material.uniforms?.phase) return
     material.uniforms.phase.value = phase
+    material.uniforms.sunlight.value = scene.userData.sunlight ?? 1
+    material.uniforms.bodyScale.value = scale * object.scale.x
+    material.uniforms.morph.value = signature
     material.uniformsNeedUpdate = true
   }
   for (const { geometry, material } of meshes) {
@@ -95,5 +101,6 @@ export function clearFaunaCache() {
       material.dispose()
     }
   }
+  disposePigment()
   cache.clear()
 }
