@@ -14,6 +14,9 @@ import {
   Vector3,
 } from 'three'
 
+import { finishSurface, finishLights } from './patina.js'
+import { colonize } from './colony.js'
+
 export const TAU = Math.PI * 2
 export const sides = [-1, 1]
 export const light = (hex, power = 1.8) => ({ hex, power })
@@ -24,50 +27,20 @@ const axisX = new Vector3(1, 0, 0)
 const axisY = new Vector3(0, 1, 0)
 const xyz = (p) => p.toArray()
 
-// Project a weathering pattern in local metres. It crosses plate seams and
-// follows each wreck when it is moved to another basin, with no texture atlas.
-function weathered(shader) {
-  shader.vertexShader =
-    'varying vec3 localSite;\n' +
-    shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n localSite = position;')
-  shader.fragmentShader =
-    `
-    varying vec3 localSite;
-    float gritHash(vec2 uv) {
-      vec3 p = fract(uv.xyx * vec3(0.1031, 0.1030, 0.0973));
-      p += dot(p, p.yzx + 33.33);
-      return fract((p.x + p.y) * p.z);
-    }
-    float grit(vec2 uv) {
-      vec2 cell = floor(uv), f = fract(uv);
-      f = f*f*(3.-2.*f);
-      return mix(mix(gritHash(cell), gritHash(cell+vec2(1,0)), f.x),
-                 mix(gritHash(cell+vec2(0,1)), gritHash(cell+1.), f.x), f.y);
-    }
-  ` +
-    shader.fragmentShader.replace(
-      '#include <color_fragment>',
-      `
-    #include <color_fragment>
-    vec2 uvSite = localSite.xy + localSite.z*vec2(.81,-.66);
-    float age = grit(uvSite*.19)*.47 + grit(uvSite*.91)*.33 + grit(uvSite*5.7)*.20;
-    float stain = smoothstep(.6,.82,age);
-    float sediment = 1.-smoothstep(-6.,15.,localSite.y + (age-.5)*18.);
-    diffuseColor.rgb *= .58 + age*.88 - stain*.52;
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.037,.134,.113), .36*stain+.42*sediment);
-  `,
-    )
-}
-
 // Build two indexed meshes per site. All plates, pipes, ribs and glyphs share
 // buffers, even if they have different pigments or belong to different decks.
-function batch() {
+function batch(opaque) {
   const positions = [],
     colors = [],
+    borders = [],
     indices = []
-  function vertex(p, color, shade) {
+  function vertex(p, color, shade, edges) {
     positions.push(p.x, p.y, p.z)
     colors.push(color.r * shade, color.g * shade, color.b * shade)
+    if (opaque) {
+      if (edges) borders.push(...edges)
+      else borders.push(128, 128, 128, 128)
+    }
     return positions.length / 3 - 1
   }
   function quad(a, b, c, d) {
@@ -77,17 +50,19 @@ function batch() {
     const geometry = new BufferGeometry()
     geometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
     geometry.setAttribute('color', new Float32BufferAttribute(colors, 3))
+    if (opaque) geometry.setAttribute('border', new Float32BufferAttribute(borders, 4))
     geometry.setIndex(indices)
     geometry.computeVertexNormals()
     return new Mesh(geometry, material)
   }
-  return { vertex, quad, indices, finish }
+  return { vertex, quad, indices, positions, finish }
 }
 
-export function foundry(seed) {
+export function foundry(seed, profile = 'temple') {
   const object = new Group()
   const obstacles = []
-  const hull = batch(),
+  const lamps = []
+  const hull = batch(true),
     beacon = batch()
   const palette = new Map()
   let offset = new Vector3()
@@ -113,26 +88,50 @@ export function foundry(seed) {
     const p = world(new Vector3(x, y, z))
     obstacles.push({ x: p.x, y: p.y, z: p.z, r })
   }
+  function illuminate(center, r, color, intensity = 1) {
+    lamps.push({ p: world(v(center)).toArray(), r, color, intensity })
+  }
   function surface(paint) {
     const hex = paint.hex ?? paint
     if (!palette.has(hex)) palette.set(hex, new Color(hex))
     const color = palette.get(hex)
     const buffer = paint.power ? beacon : hull
-    function put(point, tone = 1) {
+    function put(point, tone = 1, edges) {
       const p = world(point)
       // Staining at the waterline and on surfaces in contact with silt.
       const shade = paint.power ?? tone * MathUtils.clamp(0.52 + p.y * 0.044, 0.34, 1)
-      return buffer.vertex(p, color, shade)
+      return buffer.vertex(p, color, shade, edges)
     }
     return { put, ...buffer }
   }
   function face(paint, points, tone = 1) {
     const { indices, put } = surface(paint)
-    const first = put(points[0], tone)
-    put(points[1], tone)
-    for (let i = 2; i < points.length; i++) {
-      indices.push(first, first + i - 1, put(points[i], tone))
+    // Distance to each edge in metres, interpolated over the two triangles.
+    // The shader can cut seams and weather exposed edges without a wireframe.
+    if (points.length === 4 && !paint.power) {
+      const w = 0.5 * (points[0].distanceTo(points[1]) + points[2].distanceTo(points[3]))
+      const h = 0.5 * (points[1].distanceTo(points[2]) + points[3].distanceTo(points[0]))
+      const i = put(points[0], tone, [0, 0, w, h])
+      put(points[1], tone, [w, 0, 0, h])
+      put(points[2], tone, [w, h, 0, 0])
+      put(points[3], tone, [0, h, w, 0])
+      indices.push(i, i + 1, i + 2, i, i + 2, i + 3)
+    } else {
+      const first = put(points[0], tone)
+      put(points[1], tone)
+      for (let i = 2; i < points.length; i++) indices.push(first, first + i - 1, put(points[i], tone))
     }
+  }
+  // A continuous skin across fins, membranes and carved anatomical surfaces.
+  function sheet(paint, cols, rows, getPoint) {
+    const { put, quad } = surface(paint)
+    const stride = cols + 1
+    for (let y = 0; y <= rows; y++)
+      for (let x = 0; x <= cols; x++) {
+        const p = getPoint(x / cols, y / rows)
+        const i = put(v(p), p[3] ?? 1, p[4] ? [128, 128, 128, 128 + p[4]] : undefined)
+        if (x && y) quad(i - stride - 1, i - stride, i, i - 1)
+      }
   }
   // Convex loft. Keep the facets separate for crisp edge normals.
   function loft(paint, start, end) {
@@ -218,11 +217,24 @@ export function foundry(seed) {
       const up = new Vector3().crossVectors(tangent, side).normalize()
       side.crossVectors(up, tangent).normalize()
       const i = Math.floor(j / smooth)
-      const r = MathUtils.lerp(points[i][3], points[(i + 1) % points.length][3], j / smooth - i)
+      const radius = MathUtils.lerp(points[i][3], points[(i + 1) % points.length][3], j / smooth - i)
+      const organic =
+        (profile === 'bone' || profile === 'skin' || profile === 'coral') &&
+        segments > 1 &&
+        radius > 0.54 &&
+        !paint.power
+
       const row = [],
         cap = []
       for (let k = 0; k < n; k++) {
         const a = (TAU * k) / n
+        const r = organic
+          ? radius *
+            (1 +
+              0.058 * Math.sin(a * 3 + j * 0.4) +
+              0.08 * Math.cos(2 * a) +
+              0.047 * Math.cos(5 * a - j * 0.1))
+          : radius
         const p = center
           .clone()
           .addScaledVector(side, r * Math.cos(a))
@@ -266,27 +278,33 @@ export function foundry(seed) {
       metalness: 0.09,
       side: DoubleSide,
     })
-    material.onBeforeCompile = weathered
+
     const clock = { value: 0 }
-    lit.onBeforeCompile = (shader) => {
-      shader.uniforms.relicTime = clock
-      shader.vertexShader =
-        'uniform float relicTime;\n' +
-        shader.vertexShader.replace(
-          '#include <color_vertex>',
-          `
-        #include <color_vertex>
-        float phase = position.z*.14 + position.y*.05 - relicTime;
-        vColor.rgb *= .80 + .6 * pow(.5 + .5*cos(phase), 4.);
-      `,
-        )
+    const power = { value: 1 }
+    finishSurface(material, profile, clock, power, lamps)
+    finishLights(lit, clock, profile)
+    const shellSize = hull.indices.length
+    colonize(hull, tools, profile)
+    const solid = hull.finish(material),
+      luminous = beacon.finish(lit)
+    // Keep the tiny hitchhikers in the same draw call as the main structure.
+    // Omit that suffix for distant views and the coarse sun occlusion pass.
+    const origin = new Vector3()
+    solid.onBeforeRender = (_renderer, _scene, camera) => {
+      origin.setFromMatrixPosition(solid.matrixWorld)
+      const detail = camera.isPerspectiveCamera && camera.position.distanceToSquared(origin) < 158 ** 2
+      solid.geometry.setDrawRange(0, detail ? Infinity : shellSize)
     }
-    object.add(hull.finish(material), beacon.finish(lit))
+    luminous.userData.skipShadow = true
+    object.add(solid, luminous)
     const phase = rand(0, TAU)
-    function update(t) {
+    function update(t, intensity = 1) {
+      power.value = intensity
+      lit.color.setScalar(0.018 + 0.982 * intensity)
       clock.value = t * 1.2 + phase
     }
     return { object, obstacles, update }
   }
-  return { rand, pose, obstacle, box, plate, loft, orb, tube, rod, ring, finish }
+  const tools = { rand, pose, obstacle, box, plate, loft, orb, tube, rod, ring, sheet, illuminate, finish }
+  return tools
 }
