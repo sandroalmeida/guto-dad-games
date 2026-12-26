@@ -1,5 +1,5 @@
-import { sides, ink, mix, TAU } from './form.js'
-import { dots, eyes, skin, midnight, gold, cyan } from './parts.js'
+import { sides, ink, mix, TAU, tissue, clamp } from './form.js'
+import { dots, eyes, carapace, skin, midnight, gold, cyan } from './parts.js'
 
 export function anchor(g) {
   const iron = ink(0x47596d),
@@ -21,33 +21,16 @@ export function anchor(g) {
     20,
   )
   eyes(g, 0.144, 0.021, 0.331, 0.022, gold, 10)
+  carapace(g, body, 7, 0.203, 0.821, iron, rust, 0.033)
   for (let i = 0; i < 7; i++) {
-    const z = 0.321 - i * 0.084,
-      top = body(0.14 + i * 0.103, 0)[1]
-    const w = 0.154 - 0.051 * (i / 7)
-    g.surface(
-      (u, v) => {
-        const angle = (v - 0.5) * 3.56
-        return [
-          (w + 0.028 * u) * Math.sin(angle),
-          0.016 + (top + 0.046 * u) * Math.cos(angle),
-          z - 0.111 * u - 0.036 * Math.cos(angle),
-        ]
-      },
-      (u, v) => mix(iron, horn, 0.21 + 0.23 * Math.cos(8 * TAU * v) + 0.38 * u ** 4),
-      8,
-      14,
-    )
+    const p = body(0.267 + i * 0.086, 0)
+    const h = 0.128 - 0.013 * i
     g.tube(
-      [
-        [0, top - 0.004, z - 0.06],
-        [0, top + 0.069, z - 0.118],
-        [0, top + 0.144 - i * 0.01, z - 0.138],
-      ],
-      (u) => 0.037 * (1 - u),
-      (u) => mix(rust, horn, u),
-      6,
-      6,
+      [p, [0, p[1] + h * 0.65, p[2] - 0.026], [0, p[1] + h, p[2] - 0.083]],
+      (t) => 0.037 * (1 - t) ** 1.36,
+      (t) => mix(iron, horn, t),
+      8,
+      8,
     )
   }
   for (const s of sides) {
@@ -57,8 +40,22 @@ export function anchor(g) {
       [s * 0.134, -0.09, 0.458],
       [s * 0.099, -0.016, 0.508],
     ]
-    g.tube(snout, (u) => 0.031 * (1 - u ** 3), horn, 17, 9)
-    g.tube((u) => body(0.056 + 0.19 * u, s * (0.51 - 0.192 * u)), 0.004, midnight, 12, 5)
+    g.tube(
+      snout,
+      (u) => 0.034 * (1 - u ** 1.5) * (1 + 0.045 * Math.cos(53 * u)),
+      (u) => mix(rust, horn, u),
+      21,
+      9,
+      0,
+      tissue.enamel,
+    )
+    g.tube(
+      (t) => body(0.002 + 0.217 * t, s * (0.317 - 0.029 * t)),
+      (t) => 0.005 * Math.sin(Math.PI * t),
+      midnight,
+      16,
+      4,
+    )
     for (let i = 0; i < 3; i++) {
       const z = 0.21 - i * 0.146
       const x = 0.331 - i * 0.056
@@ -85,7 +82,13 @@ export function anchor(g) {
         11,
         7,
       )
-      dots(g, (u) => flipper(u, 0.62), 4, 0.008, gold)
+      dots(
+        g,
+        (u) => flipper(u, 0.62),
+        7,
+        (t) => 0.0042 * Math.sin(Math.PI * t),
+        gold,
+      )
     }
     g.tube(
       [
@@ -102,16 +105,16 @@ export function anchor(g) {
 }
 
 export function pilgrim(g) {
-  const teal = ink(0x12595d),
-    jade = ink(0x198681, 0.23),
+  const teal = ink(0x0b4353),
+    jade = ink(0x1c6f76, 0.11),
     belly = ink(0xb1cba5)
-  const coral = ink(0xd44b65, 0.35),
-    pink = ink(0xffb59c, 1.21)
+  const coral = ink(0xb53448, 0.16),
+    pink = ink(0xff9c6a, 0.95)
   const body = g.body(
     [
-      [0.51, 0, 0, -0.021],
-      [0.474, 0.119, 0.079, -0.014],
-      [0.36, 0.155, 0.126, 0],
+      [0.511, 0, 0, -0.042],
+      [0.474, 0.092, 0.057, -0.028],
+      [0.36, 0.147, 0.122, 0],
       [0.204, 0.167, 0.144, 0.014],
       [0.037, 0.162, 0.134, 0.011],
       [-0.11, 0.132, 0.119, 0],
@@ -119,24 +122,44 @@ export function pilgrim(g) {
       [-0.34, 0.036, 0.047, 0],
       [-0.446, 0, 0, 0.018],
     ],
-    skin(teal, belly),
-    42,
-    30,
+    (u, v) => {
+      const lat = Math.min(v, 1 - v)
+      const bellyPatch = clamp((lat - 0.287) * 13)
+      return mix(mix(teal, jade, 0.42 + 0.25 * Math.sin(19 * u + 33 * v)), belly, 0.65 * bellyPatch)
+    },
+    52,
+    38,
+    false,
+    tissue.reef,
   )
-  eyes(g, 0.138, -0.009, 0.416, 0.017, gold, 13)
+  eyes(g, 0.13, -0.009, 0.409, 0.014, gold, 13)
   for (const s of sides) {
-    g.tube((u) => body(0.022 + 0.268 * u, s * (0.479 - 0.194 * Math.sqrt(u))), 0.004, midnight, 16, 6)
-    for (let i = 0; i < 8; i++) {
-      const line = (t) => body(0.056 + t * 0.606, s * (0.49 - 0.019 * i))
-      g.tube(line, (u) => 0.003 * Math.sin(Math.PI * u), jade, 21, 5)
+    g.tube((u) => body(0.022 + 0.268 * u, s * (0.314 - 0.036 * u)), 0.004, midnight, 16, 6)
+    for (let i = 0; i < 4; i++) {
+      const arch = (t) => body(0.286 + 0.029 * i + 0.042 * Math.sin(Math.PI * t), s * (0.236 + 0.172 * t))
+      g.tube(
+        arch,
+        (t) => 0.005 * Math.sin(Math.PI * t),
+        (t) => mix(teal, midnight, t),
+        19,
+        5,
+      )
     }
-    dots(
-      g,
-      (t) => body(0.191 + 0.632 * t, 0.245 * s),
-      21,
-      (t) => 0.003 + 0.002 * Math.sin(12 * t) ** 2,
-      cyan,
-    )
+    for (let i = 0; i < 5; i++) {
+      const root = body(0.158 + 0.037 * i, s * (0.341 + 0.012 * i))
+      g.tube(
+        [
+          root,
+          [root[0] * 1.04, root[1] - 0.036, root[2] - 0.038],
+          [root[0] * 0.98, root[1] - 0.056 - 0.015 * Math.sin(i), root[2] - 0.113 - 0.034 * Math.sin(2 * i)],
+        ],
+        (t) => 0.0021 * (1 - 0.91 * t),
+        jade,
+        13,
+        4,
+        (t) => 0.48 * t * t,
+      )
+    }
     for (let i = 0; i < 2; i++) {
       const z = 0.241 - 0.286 * i,
         w = 0.394 - 0.106 * i
@@ -166,7 +189,13 @@ export function pilgrim(g) {
         6,
       )
       g.tube((u) => paddle(u, 1), 0.0031, jade, 18, 5)
-      dots(g, (u) => paddle(u, 0.27), 10, 0.0052, gold)
+      dots(
+        g,
+        (u) => paddle(u, 0.27),
+        12,
+        (t) => 0.0032 * Math.sin(Math.PI * t),
+        gold,
+      )
     }
     const fluke = g.fin(
       [
@@ -201,32 +230,88 @@ export function pilgrim(g) {
       5,
     )
   }
-  // The passenger colony mixes encrusting disks with branching corals.
-  for (let i = 0; i < 54; i++) {
-    const u = 0.257 + 0.42 * ((i * 0.618) % 1),
-      v = 0.146 * Math.sin(5.38 * i)
+  // A living reef. Alternating branching hydrocorals, plate coral and
+  // flexible fronds grow out of the back instead of hovering above it.
+  for (let i = 0; i < 61; i++) {
+    const u = 0.286 + 0.373 * ((i * 0.618) % 1),
+      v = 0.137 * Math.sin(5.38 * i)
     const [x, y, z] = body(u, v)
-    const r = 0.019 + 0.021 * Math.sin(28 * i) ** 2
-    g.oval([x, y, z], [r, r * 0.64, r * 0.88], i % 2 ? teal : jade, 8)
-    if (i % 3 === 0) {
-      const h = r * (1.2 + 2 * Math.sin(i) ** 2)
-      for (let j = -1; j <= 1; j++) {
-        const stem = [
-          [x, y, z],
-          [x + 0.03 * j, y + h * 0.55, z - 0.008],
-          [x + 0.026 * j, y + h * (1 - 0.26 * Math.abs(j)), z - 0.014],
+    const r = 0.021 + 0.018 * Math.sin(28 * i) ** 2
+    if (i % 4 === 0) {
+      const h = r * (1.57 + 1.64 * Math.sin(i) ** 2)
+      const axis = (t) => [x + 0.009 * Math.sin(5 * t + i), y - 0.009 + t * h, z - 0.035 * t]
+      g.tube(
+        axis,
+        (t) => 0.0071 * (1 - 0.9 * t),
+        (t) => mix(coral, pink, t * t),
+        9,
+        5,
+      )
+      for (let j = 0; j < 7; j++) {
+        const branch = axis(0.14 + j * 0.079)
+        const sign = j % 2 ? 1 : -1
+        const stem = (t) => [
+          branch[0] + sign * r * (0.63 + 0.044 * j) * Math.sin(t * 1.4),
+          branch[1] + h * (0.3 + 0.15 * Math.sin(j + i)) * t,
+          branch[2] - 0.015 * t,
         ]
         g.tube(
           stem,
-          (t) => 0.011 - 0.006 * t,
+          (t) => 0.0038 * (1 - 0.76 * t),
           (t) => mix(coral, pink, t * t),
-          7,
-          5,
+          6,
+          4,
         )
-        g.oval(stem[2], [0.008, 0.012, 0.008], pink, 6)
+        if (j % 2 === 0) {
+          const [a, b, c] = stem(0.41)
+          g.tube(
+            [
+              [a, b, c],
+              [a - sign * r * 0.25, b + 0.022, c - 0.004],
+            ],
+            (t) => 0.0024 * (1 - 0.71 * t),
+            pink,
+            3,
+            4,
+          )
+        }
+      }
+    } else if (i % 3 === 0) {
+      for (let j = -1; j <= 1; j++) {
+        const blade = (t) => [
+          x + 0.018 * t * j,
+          y - 0.012 + t * (0.066 + 0.03 * Math.cos(i * 4 + j)),
+          z - 0.054 * t * t,
+        ]
+        g.fin(
+          blade,
+          (t) => {
+            const p = blade(t)
+            p[0] += 0.017 * Math.sin(t * Math.PI)
+            return p
+          },
+          jade,
+          7,
+          2,
+          false,
+          (u) => u * 0.36,
+        )
       }
     } else {
-      g.oval([x, y + 0.53 * r, z], [r * 0.74, r * 0.31, r * 0.74], i % 4 ? coral : gold, 8)
+      g.surface(
+        (t, a) => {
+          const w = r * Math.sin(1.69 * t) * (1 + 0.107 * Math.sin(6 * TAU * a))
+          return [
+            x + w * Math.sin(TAU * a),
+            y - 0.009 + r * t * (0.6 + 0.15 * Math.cos(5 * TAU * a)),
+            z + w * Math.cos(TAU * a),
+          ]
+        },
+        (t, a) => mix(i % 2 ? coral : teal, i % 2 ? pink : jade, t ** 5 * 0.73),
+        5,
+        15,
+        true,
+      )
     }
   }
 }
