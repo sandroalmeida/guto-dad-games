@@ -195,7 +195,7 @@
   font-weight: 420;
 }
 #notice {
-  bottom: 15%;
+  bottom: 11.8%;
   font-size: 15px;
   background: #021525c4;
   border-radius: 4px;
@@ -254,12 +254,19 @@ footer {
 #touch {
   display: none;
 }
-#cockpit {
-  filter: drop-shadow(0 0 9px #0008);
+#hud.inside {
+  background: none;
 }
-#cockpit svg {
-  width: 100%;
-  height: 100%;
+#cockpit {
+  box-shadow: inset 0 0 13vmin #010d18a3;
+  background: linear-gradient(
+    119deg,
+    #9bf5fe0d,
+    transparent 30%,
+    transparent 71%,
+    #62e4ff08 82%,
+    transparent 90%
+  );
 }
 #hud.inside #heading {
   top: 10%;
@@ -282,7 +289,7 @@ footer {
   bottom: 3%;
 }
 #hud.inside #notice {
-  bottom: 21%;
+  bottom: 23%;
 }
 #hud.inside #help kbd {
   display: none;
@@ -449,9 +456,6 @@ footer {
     width: 85px;
     height: 85px;
   }
-  #cockpit {
-    opacity: 0.93;
-  }
   #notice,
   #hud.inside #notice {
     bottom: 21%;
@@ -459,8 +463,7 @@ footer {
   }
 }
 @media (max-width: 600px) and (orientation: portrait) {
-  #hud:not(.open-view) #description,
-  #hud.inside .console {
+  #hud:not(.open-view) #description {
     display: none;
   }
   #scanner {
@@ -523,5 +526,17 @@ footer {
   #hud.inside #help button {
     width: 35px;
     height: 35px;
+  }
+}
+
+@media (max-width: 600px) and (orientation: portrait) {
+  #hud.inside #touch > * {
+    bottom: 19%;
+  }
+  #hud.inside #touch button:first-of-type {
+    bottom: calc(19% + 58px);
+  }
+  #hud.inside #notice {
+    bottom: 35%;
   }
 }
